@@ -217,8 +217,41 @@ export function toggleCamera() {
   set({ cameraOff: !c.cameraOff });
 }
 
+/**
+ * Whether this browser can capture the screen. Phone browsers and the Android/iOS app web views
+ * do not offer screen capture to web pages, so the button is replaced by "switch camera" there.
+ */
+export const canShareScreen = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+
+let facing: 'user' | 'environment' = 'user';
+/** Switches between the front and back camera during a video call (phones). */
+export async function switchCamera() {
+  const c = useCall.getState().call;
+  const sender = pc?.getSenders().find((s) => s.track?.kind === 'video');
+  if (!c?.local || !sender) return;
+  const next = facing === 'user' ? 'environment' : 'user';
+  const old = c.local.getVideoTracks()[0];
+  // Some phones cannot open two cameras at once: release the current one first.
+  old?.stop();
+  let track: MediaStreamTrack | undefined;
+  try {
+    track = (await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: next }, width: { ideal: 1280 }, height: { ideal: 720 } } })).getVideoTracks()[0];
+  } catch {
+    track = (await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing } })).getVideoTracks()[0];
+    notify('This device has only one camera.', 'error');
+  }
+  if (!track) return;
+  if (track.getSettings().facingMode !== facing) facing = next;
+  track.enabled = !c.cameraOff;
+  if (old) c.local.removeTrack(old);
+  c.local.addTrack(track);
+  if (!c.sharing) await sender.replaceTrack(track);
+  set({ local: new MediaStream(c.local.getTracks()) });
+}
+
 /** Replaces the outgoing camera track with a screen capture (video calls). */
 export async function toggleScreenShare() {
+  if (!canShareScreen) throw new Error('Screen sharing works from a computer browser or the desktop app. Phone browsers don’t allow web apps to capture the screen.');
   const c = useCall.getState().call;
   const sender = pc?.getSenders().find((s) => s.track?.kind === 'video');
   if (!c || !sender) return notify('Screen sharing is available in video calls.', 'error');

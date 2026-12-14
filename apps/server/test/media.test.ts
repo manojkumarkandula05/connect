@@ -154,4 +154,15 @@ describe('encrypted attachments', () => {
     const { rows } = await srv.db.query('SELECT 1 FROM media_uploads WHERE id = $1', [b.mediaId]);
     expect(rows).toHaveLength(0);
   });
+
+  it('view once: only the uploader can delete a file, and it is then gone for everyone', async () => {
+    const alice = await signIn(srv);
+    const bob = await signIn(srv);
+    const key = await uploadMedia(alice.client, new Uint8Array(randomBytes(500)));
+    expect(Buffer.from(await downloadMedia(bob.client, key)).length).toBe(500);
+    await expect(bob.client.api(`/media/${key.mediaId}`, { method: 'DELETE' })).rejects.toMatchObject({ status: 404 });
+    await alice.client.api(`/media/${key.mediaId}`, { method: 'DELETE' });
+    expect(existsSync(join(srv.mediaDir, key.mediaId))).toBe(false);
+    await expect(downloadMedia(bob.client, key)).rejects.toMatchObject({ code: 'unavailable' });
+  });
 });

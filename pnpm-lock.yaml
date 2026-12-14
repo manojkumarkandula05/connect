@@ -19,6 +19,9 @@ importers:
       '@capacitor/android':
         specifier: 8.7.1
         version: 8.7.1(@capacitor/core@8.7.1)
+      '@capacitor/app':
+        specifier: 8.1.2
+        version: 8.1.2(@capacitor/core@8.7.1)
       '@capacitor/core':
         specifier: 8.7.1
         version: 8.7.1
@@ -881,6 +884,11 @@ packages:
     resolution: {integrity: sha512-SAEjhi2IbjTKpGKi/D2NPJViJnqtPsdo23kTotOHH4kLbxlrt5tyDyaItmsvodhLbbWScrx6dvIRHsIl7rpvwA==}
     peerDependencies:
       '@capacitor/core': ^8.7.0
+
+  '@capacitor/app@8.1.2':
+    resolution: {integrity: sha512-uKBlsrXH0IdvUn69e/KKYbZ32A06pcrUdG8LWuZ/6y33YMXZXLEEdNSwl+jKS/SrsTWqnePs8EqSWaiQM3mUGA==}
+    peerDependencies:
+      '@capacitor/core': '>=8.0.0'
 
   '@capacitor/cli@8.7.1':
     resolution: {integrity: sha512-IhwtNxlLSV4b0fvIxjyslDzTBVuhJ6ocZ65x1ROURNW7l7emQeZlEkcrr/6d+xG4iwej4ddget7m9PJOdFIISA==}
@@ -4977,6 +4985,10 @@ snapshots:
   '@canvas/image-data@1.1.0': {}
 
   '@capacitor/android@8.7.1(@capacitor/core@8.7.1)':
+    dependencies:
+      '@capacitor/core': 8.7.1
+
+  '@capacitor/app@8.1.2(@capacitor/core@8.7.1)':
     dependencies:
       '@capacitor/core': 8.7.1
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { actions, useApp } from './lib/engine';
+import { actions, notify, useApp } from './lib/engine';
 import { getLock } from './lib/applock';
+import { ensurePush } from './lib/push';
 import { ProfileSetup, SignIn } from './ui/Auth';
 import { LockScreen } from './ui/Lock';
 import { ChatList } from './ui/ChatList';
@@ -41,14 +42,73 @@ function useAutoLock() {
   }, []);
 }
 
+/**
+ * Makes the phone's back gesture (and the browser's back button) move through the app's own screens:
+ * an open chat goes back to the chat list, other tabs go back to Chats. On the Chats list the first back
+ * shows a hint; a second one within 2 seconds leaves the app (the Android app closes, an installed
+ * web app closes, a browser tab goes to the previous page).
+ */
+function useBackNavigation(active: boolean, view: View, setView: (v: View) => void, activePeer: string | null) {
+  const state = useRef({ view, activePeer, exitArmed: false });
+  state.current.view = view;
+  state.current.activePeer = activePeer;
+  const guard = () => {
+    // A "guard" history entry above the app's own entry catches the back gesture instead of leaving.
+    if (!(history.state && history.state.connectGuard)) history.pushState({ connectGuard: true }, '');
+  };
+  useEffect(() => {
+    if (!active) return;
+    guard();
+    let rearm: ReturnType<typeof setTimeout> | undefined;
+    const onPop = () => {
+      const s = state.current;
+      if (s.activePeer) actions.openChat(null);
+      else if (s.view !== 'chats') setView('chats');
+      else {
+        // At the root: leave history without the guard for 2 seconds, so the next back exits.
+        s.exitArmed = true;
+        notify('Swipe back again to exit');
+        rearm = setTimeout(() => {
+          s.exitArmed = false;
+          guard();
+        }, 2000);
+        return;
+      }
+      guard();
+    };
+    window.addEventListener('popstate', onPop);
+    // Android app: the hardware back button / gesture goes through the same history; with nothing left, close the app.
+    type CapApp = { addListener(e: 'backButton', cb: (ev: { canGoBack: boolean }) => void): Promise<{ remove(): void }>; exitApp(): void };
+    const capApp = (window as unknown as { Capacitor?: { Plugins?: { App?: CapApp } } }).Capacitor?.Plugins?.App;
+    const backSub = capApp?.addListener('backButton', ({ canGoBack }) => (canGoBack ? history.back() : capApp.exitApp()));
+    return () => {
+      void backSub?.then((h) => h.remove());
+      clearTimeout(rearm);
+      window.removeEventListener('popstate', onPop);
+    };
+  }, [active, setView]);
+  // Moving to another screen while the exit hint is showing puts the guard back.
+  useEffect(() => {
+    if (active && state.current.exitArmed && (view !== 'chats' || activePeer)) {
+      state.current.exitArmed = false;
+      guard();
+    }
+  }, [active, view, activePeer]);
+}
+
 export function App() {
   const { ready, signedIn, needsProfile, locked, activePeer, connection, notice, me } = useApp();
   const [view, setView] = useState<View>('chats');
   useAutoLock();
+  useBackNavigation(ready && signedIn && !locked && !needsProfile, view, setView, activePeer);
 
   useEffect(() => {
     void actions.init();
   }, []);
+
+  useEffect(() => {
+    if (signedIn && !locked) void ensurePush();
+  }, [signedIn, locked]);
 
   if (!ready) {
     return (

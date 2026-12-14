@@ -37,6 +37,13 @@ services:
       # Database (Supabase, Session pooler)
       - key: DATABASE_URL
         sync: false
+      # Background notifications (Web Push). Keys made with `npx web-push generate-vapid-keys`.
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        value: https://connect-chat-piug.onrender.com
       # Encrypted file storage (Supabase Storage, S3 protocol)
       - key: MEDIA_STORE
         value: s3

@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { shouldOfferNotifications, turnOnNotifications } from '../lib/push';
 import { actions, errorText, useApp } from '../lib/engine';
 import { getLock } from '../lib/applock';
 import type { Conversation } from '../lib/idb';
@@ -123,6 +124,7 @@ export function ChatList() {
           <input className="input !rounded-full !py-2.5 !pl-11" autoFocus placeholder="Search chats and messages" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search conversations" />
         </label>
       )}
+      {tab === 'chats' && <NotificationBanner />}
       {tab === 'chats' && (
         <div className="no-scrollbar -mx-4 mb-1 flex gap-2 overflow-x-auto px-4 pb-2 pt-1" role="tablist" aria-label="Filters">
           {FILTERS.map((f) => (
@@ -286,5 +288,53 @@ function NewChat({ onDone }: { onDone: () => void }) {
         }}
       />
     </Sheet>
+  );
+}
+
+/** One-tap prompt to allow notifications, so messages are noticed while CONNECT is closed. */
+function NotificationBanner() {
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (localStorage.getItem('connect.notifBannerDismissed')) return;
+    void shouldOfferNotifications().then(setShow);
+  }, []);
+  if (!show) return null;
+  const dismiss = () => {
+    localStorage.setItem('connect.notifBannerDismissed', '1');
+    setShow(false);
+  };
+  return (
+    <div className="mb-3 flex animate-pop items-center gap-3 rounded-[20px] border border-accent/30 bg-accent/10 p-3.5">
+      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-accent/20 text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent">
+        <IconBell width={19} height={19} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-[14.5px] font-semibold">Turn on notifications</div>
+        <div className="text-[12.5px] leading-snug muted">Know when messages arrive, even when CONNECT is closed.</div>
+      </div>
+      <button
+        className="btn-primary shrink-0 !px-4 !py-2 !text-[13.5px]"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await turnOnNotifications();
+            notify('Notifications are on');
+            setShow(false);
+          } catch (e) {
+            notify(errorText(e), 'error');
+            dismiss();
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Turn on
+      </button>
+      <button className="icon-btn !h-8 !w-8 shrink-0" onClick={dismiss} aria-label="Not now">
+        <IconX width={15} height={15} />
+      </button>
+    </div>
   );
 }

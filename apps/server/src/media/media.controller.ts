@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Inject, Injectable, Logger, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Req, Res, UseGuards, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Injectable, Logger, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Req, Res, UseGuards, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -120,6 +120,14 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     return { data, sha256: rows[0].sha256 };
   }
 
+  /** The uploader removes a file early (view-once media after it was opened). */
+  async remove(owner: string, id: string) {
+    const { rows } = await this.db.query('UPDATE media_uploads SET expires_at = now() - interval \'1 second\' WHERE id = $1 AND owner_user_id = $2 RETURNING id', [id, owner]);
+    if (!rows.length) throw new ApiError(HttpStatus.NOT_FOUND, 'not_found', 'File not found.');
+    await this.blobs.deletePrefix(id);
+    await this.db.query('DELETE FROM media_uploads WHERE id = $1', [id]);
+  }
+
   /** Called on account deletion: owned media is expired immediately and swept. */
   async expireForOwner(owner: string) {
     await this.db.query('UPDATE media_uploads SET expires_at = now() - interval \'1 second\' WHERE owner_user_id = $1', [owner]);
@@ -175,6 +183,12 @@ export class MediaController {
   @Post(':id/complete')
   complete(@Auth() a: AccessClaims, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.media.complete(a.userId, id);
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  async remove(@Auth() a: AccessClaims, @Param('id', new ParseUUIDPipe()) id: string) {
+    await this.media.remove(a.userId, id);
   }
 
   /**

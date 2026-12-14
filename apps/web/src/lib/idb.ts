@@ -35,6 +35,15 @@ export interface LocalMessage {
   location?: { lat: number; lng: number; accuracy?: number };
   battery?: number;
   sosAcknowledged?: boolean;
+  /** SOS live location: shared until this time, last update time, or stopped early. */
+  liveUntil?: number;
+  liveUpdatedAt?: number;
+  liveEnded?: boolean;
+  /** View-once photo or video; `opened` once it has been viewed (then the media is gone everywhere). */
+  viewOnce?: boolean;
+  opened?: boolean;
+  /** Sender side: the uploaded file's id, removed from the server once the recipient opens it. */
+  viewOnceMediaId?: string;
   attachment?: Attachment;
   /** Outgoing attachment before upload finishes: metadata without key material. */
   pendingAttachment?: Pick<Attachment, 'name' | 'mime' | 'kind' | 'size' | 'width' | 'height' | 'durationMs' | 'waveform' | 'thumbnail'>;

@@ -43,3 +43,45 @@ export async function disablePush() {
   await client.api('/push/subscription', { method: 'DELETE' }).catch(() => undefined);
   return 'off' as const;
 }
+
+/** Waits briefly for the service worker registered at startup. */
+async function readyRegistration(ms = 4000) {
+  if (!('serviceWorker' in navigator)) return null;
+  return Promise.race([navigator.serviceWorker.ready, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
+}
+
+/**
+ * Called whenever the app opens while signed in: if the user already allowed notifications,
+ * make sure this device is subscribed and the server has the subscription (it is per device).
+ */
+export async function ensurePush() {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if (!(await readyRegistration())) return;
+    const state = await pushState();
+    if (state === 'off') await enablePush();
+    else if (state === 'on') {
+      const sub = await (await navigator.serviceWorker.getRegistration())!.pushManager.getSubscription();
+      const json = sub!.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
+      await client.api('/push/subscription', { method: 'PUT', body: { endpoint: json.endpoint, keys: json.keys } });
+    }
+  } catch {
+    /* best effort; Settings shows the real state */
+  }
+}
+
+/** Whether to offer the "turn on notifications" banner. */
+export async function shouldOfferNotifications() {
+  if (!('Notification' in window) || Notification.permission !== 'default') return false;
+  if (!(await readyRegistration(2000))) return false;
+  return (await pushState()) === 'off';
+}
+
+/** Asks for permission (must run from a tap) and subscribes this device. */
+export async function turnOnNotifications() {
+  if (!('Notification' in window)) throw new Error('This browser does not support notifications.');
+  const reg = await readyRegistration();
+  if (reg && (await pushState()) !== 'unconfigured') return enablePush();
+  if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications are blocked for this site in your browser settings.');
+  return 'on' as const;
+}

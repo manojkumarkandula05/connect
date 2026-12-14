@@ -122,3 +122,17 @@ export async function unlockWithBiometric() {
     return false;
   }
 }
+
+/** The part of the lock shared with your other devices (no biometric credential: that is per device). */
+export async function sharedLock() {
+  const c = await getLock();
+  return c ? { salt: c.salt, hash: c.hash, timeoutSec: c.timeoutSec } : null;
+}
+
+/** Applies a lock received from one of your own devices, keeping this device's biometric setting. */
+export async function applySharedLock(l: { salt: string; hash: string; timeoutSec: number } | null) {
+  if (!l) return removePin();
+  const c = await getLock();
+  const samePin = c?.salt === l.salt && c?.hash === l.hash;
+  await idbKV.set('applock', { ...l, failures: samePin ? c!.failures : 0, lockedUntil: samePin ? c!.lockedUntil : 0, biometricId: c?.biometricId } satisfies LockConfig);
+}

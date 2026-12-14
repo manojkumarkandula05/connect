@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getLock, unlockWithBiometric, verifyPin } from '../lib/applock';
 import { Shell } from './Auth';
-import { IconLock } from './icons';
+import { IconFingerprint, IconLock } from './icons';
 
 /** PIN prompt used for the app lock and for opening hidden chats. */
 export function PinPrompt({ title, onUnlock, onCancel }: { title: string; onUnlock: () => void; onCancel?: () => void }) {
@@ -42,24 +42,72 @@ export function PinPrompt({ title, onUnlock, onCancel }: { title: string; onUnlo
   );
 }
 
+const MAX_BIOMETRIC_TRIES = 3;
+
+/**
+ * Lock screen. With biometric unlock set up on this device, the fingerprint / face / Windows Hello prompt
+ * opens straight away; after 3 failed or cancelled attempts it switches to the PIN. "Use PIN" is always offered.
+ */
 export function LockScreen({ onUnlock }: { onUnlock: () => void }) {
-  const [bio, setBio] = useState(false);
+  const [mode, setMode] = useState<'checking' | 'biometric' | 'pin'>('checking');
+  const [tries, setTries] = useState(0);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  async function attempt() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    const ok = await unlockWithBiometric();
+    setBusy(false);
+    if (ok) return onUnlock();
+    const n = tries + 1;
+    setTries(n);
+    if (n >= MAX_BIOMETRIC_TRIES) {
+      setMode('pin');
+      setError('');
+    } else setError(`Not recognised. ${MAX_BIOMETRIC_TRIES - n} ${MAX_BIOMETRIC_TRIES - n === 1 ? 'try' : 'tries'} left before your PIN is needed.`);
+  }
+
   useEffect(() => {
-    void getLock().then((l) => setBio(!!l?.biometricId));
+    void getLock().then((l) => {
+      if (!l?.biometricId) return setMode('pin');
+      setMode('biometric');
+    });
   }, []);
+  // Ask straight away when the lock screen appears (some browsers need a tap first; the button covers that).
+  useEffect(() => {
+    if (mode === 'biometric' && tries === 0) void attempt();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+
   return (
     <Shell>
       <div className="flex flex-1 flex-col items-center justify-center pb-16">
-      <PinPrompt title="CONNECT is locked" onUnlock={onUnlock} />
-      {bio && (
-        <div className="mt-3 w-full max-w-xs">
-          <button className="btn-tonal w-full !py-3.5" onClick={async () => ((await unlockWithBiometric()) ? onUnlock() : setError('Not verified. Use your PIN.'))}>
-            Use fingerprint or face
-          </button>
-          {error && <p className="mt-2 text-center text-[14px] text-[#ef4444]">{error}</p>}
-        </div>
-      )}
+        {mode === 'pin' && (
+          <>
+            {tries >= MAX_BIOMETRIC_TRIES && <p className="mb-2 max-w-xs text-center text-[13.5px] muted">Fingerprint or face wasn’t recognised {MAX_BIOMETRIC_TRIES} times.</p>}
+            <PinPrompt title="CONNECT is locked" onUnlock={onUnlock} />
+          </>
+        )}
+        {mode === 'biometric' && (
+          <div className="flex w-full max-w-xs flex-col items-center text-center">
+            <button
+              className="mb-5 grid h-24 w-24 place-items-center rounded-full bg-accent/12 text-[color-mix(in_oklab,var(--accent)_70%,black)] transition active:scale-95 dark:text-accent"
+              onClick={() => void attempt()}
+              disabled={busy}
+              aria-label="Unlock with fingerprint or face"
+            >
+              <IconFingerprint width={44} height={44} className={busy ? 'animate-pulse' : ''} />
+            </button>
+            <h1 className="text-[24px] font-bold tracking-[-0.03em]">CONNECT is locked</h1>
+            <p className="mt-1 text-[14px] muted">{busy ? 'Waiting for fingerprint or face…' : 'Tap to unlock with fingerprint or face'}</p>
+            {error && <p className="mt-3 text-[14px] text-[#ef4444]">{error}</p>}
+            <button className="btn-ghost mt-8" onClick={() => setMode('pin')}>
+              Use PIN instead
+            </button>
+          </div>
+        )}
       </div>
     </Shell>
   );

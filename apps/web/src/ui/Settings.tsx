@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { disablePush, enablePush, pushState } from '../lib/push';
+import { disablePush, enablePush, pushState, turnOnNotifications } from '../lib/push';
 import type { DeviceInfo } from '@connect/protocol';
-import { actions, client, errorText, notify, useApp } from '../lib/engine';
+import { actions, client, errorText, notify, syncAppLock, useApp } from '../lib/engine';
 import { biometricAvailable, disableBiometric, enableBiometric, getLock, removePin, setLockTimeout, setPin } from '../lib/applock';
 import { db } from '../lib/idb';
 import { formatBytes } from '../lib/media';
@@ -202,7 +202,13 @@ export function Settings() {
           label="Notifications"
           checked={prefs.notifications}
           onChange={async (v) => {
-            if (v && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+            if (v && 'Notification' in window && Notification.permission !== 'granted') {
+              try {
+                await turnOnNotifications();
+              } catch (e) {
+                notify(errorText(e), 'error');
+              }
+            }
             void actions.setPrefs({ notifications: v });
           }}
         />
@@ -220,7 +226,7 @@ export function Settings() {
         <Toggle icon={ic(IconKeyboard)} label="Typing indicators" checked={privacy.typingIndicators !== false} onChange={(v) => savePrivacy({ typingIndicators: v })} />
       </Section>
 
-      <Section title="App lock" footer="Hidden chats need this PIN. Browsers cannot block screenshots, so CONNECT does not claim to.">
+      <Section title="App lock" footer="The PIN and lock time apply to all your signed-in devices. Fingerprint or face is set up on each device. Hidden chats need this PIN. Browsers cannot block screenshots, so CONNECT does not claim to.">
         {lock ? (
           <>
             <Select
@@ -238,6 +244,7 @@ export function Settings() {
               onChange={async (v) => {
                 await setLockTimeout(Number(v));
                 setLock(await getLock());
+                void syncAppLock();
               }}
             />
             <BiometricToggle enabled={!!lock.biometricId} onChange={async () => setLock(await getLock())} />
@@ -248,6 +255,7 @@ export function Settings() {
               onClick={async () => {
                 await removePin();
                 setLock(undefined);
+                void syncAppLock();
                 useApp.setState({ locked: false, hiddenUnlocked: false });
                 notify('App lock removed');
               }}
@@ -260,6 +268,7 @@ export function Settings() {
               e.preventDefault();
               try {
                 await setPin(pin, 300);
+                void syncAppLock();
                 setPinInput('');
                 setLock(await getLock());
                 notify('App lock enabled. Hidden chats now require this PIN.');

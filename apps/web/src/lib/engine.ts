@@ -4,7 +4,7 @@ import type { Attachment, AuthResult, Platform, Content, EmailCodePurpose, Group
 import { handleCallSignal } from './calls';
 import { prepareFile, type PreparedFile } from './media';
 import { db, idbKV, wipeLocalData, type Conversation, type LocalMessage, type MessageStatus } from './idb';
-import { getLock } from './applock';
+import { applySharedLock, getLock, sharedLock } from './applock';
 
 const API_BASE = import.meta.env.VITE_API_URL || window.location.origin;
 export const client = new ConnectClient(API_BASE, idbKV, { transports: ['websocket', 'polling'] });
@@ -81,6 +81,8 @@ interface State {
   identityWarnings: Record<string, boolean>;
   /** Upload/download progress (0–1) keyed by message id. */
   transfers: Record<string, { dir: 'up' | 'down'; progress: number }>;
+  /** SOS live location this device is sharing right now. */
+  liveSos: { until: number; startedAt: number; lastSentAt: number; count: number; error?: string } | null;
   /** Object URLs for decrypted media, keyed by message id. */
   mediaUrls: Record<string, string>;
   mediaLimits: MediaLimits | null;
@@ -108,6 +110,7 @@ export const useApp = create<State>(() => ({
   notice: null,
   identityWarnings: {},
   transfers: {},
+  liveSos: null,
   mediaUrls: {},
   mediaLimits: null,
   wallpaperUrls: {},
@@ -225,6 +228,7 @@ const preview = (m: LocalMessage) => {
   if (m.kind === 'call') return `${m.call?.video ? '📹' : '📞'} ${callLabel(m)}`;
   if (m.scheduledFor) return `🕒 Scheduled: ${m.body.slice(0, 60)}`;
   const a = m.attachment ?? m.pendingAttachment;
+  if (a && m.viewOnce) return m.opened ? `${a.kind === 'video' ? '🎬 Video' : '📷 Photo'} · Opened` : `${a.kind === 'video' ? '🎬 Video' : '📷 Photo'} · View once`;
   if (a) return m.body ? `${ATTACHMENT_LABEL[a.kind]} · ${m.body.slice(0, 60)}` : a.kind === 'file' ? `📄 ${a.name}` : ATTACHMENT_LABEL[a.kind]!;
   return m.body.slice(0, 80);
 };
@@ -296,6 +300,19 @@ async function attachBlob(messageId: string, blob: Blob) {
   set({ mediaUrls: { ...get().mediaUrls, [messageId]: URL.createObjectURL(blob) } });
 }
 
+/** A view-once item after it was opened: media and key are deleted, only the "Opened" marker stays. */
+async function markOpened(m: LocalMessage) {
+  await dropMedia(m);
+  const a = m.attachment ?? m.pendingAttachment;
+  await putMessage({
+    ...m,
+    opened: true,
+    attachment: undefined,
+    pendingAttachment: a ? { name: '', mime: a.mime, kind: a.kind, size: a.size, width: a.width, height: a.height, durationMs: a.durationMs } : undefined,
+  });
+  await upsertConversation(m.peer, (c) => (c.lastPreview.includes('View once') ? { lastPreview: preview({ ...m, opened: true }) } : {}));
+}
+
 async function dropMedia(m: LocalMessage) {
   const d = await db();
   await d.delete('blobs', m.id);
@@ -341,8 +358,8 @@ async function onContent(rc: ReceivedContent) {
         body: c.t === 'attachment' ? (c.caption ?? '') : c.t === 'contact' ? '' : c.body,
         sentAt: c.sentAt,
         status: rc.fromMe ? 'sent' : visible ? 'read' : 'delivered',
-        ...(c.t === 'sos' ? { location: c.location, battery: c.battery } : c.t === 'contact' ? { contact: c.contact } : { replyTo: c.replyTo, forwarded: c.forwarded, expiresIn: c.expiresIn }),
-        ...(c.t === 'attachment' ? { attachment: c.attachment } : {}),
+        ...(c.t === 'sos' ? { location: c.location, battery: c.battery, ...(c.liveUntil ? { liveUntil: Math.min(c.liveUntil, c.sentAt + LIVE_SOS_MS) } : {}) } : c.t === 'contact' ? { contact: c.contact } : { replyTo: c.replyTo, forwarded: c.forwarded, expiresIn: c.expiresIn }),
+        ...(c.t === 'attachment' ? { attachment: c.attachment, ...(c.viewOnce ? { viewOnce: true } : {}) } : {}),
         // A scheduled message seen on the sender's own other device, before release.
         ...('scheduledFor' in c && c.scheduledFor && rc.fromMe && c.scheduledFor > Date.now() ? { scheduledFor: c.scheduledFor } : {}),
       };
@@ -354,7 +371,7 @@ async function onContent(rc: ReceivedContent) {
         unread: rc.fromMe || visible ? conv.unread : conv.unread + 1,
         archived: c.t === 'sos' ? false : conv.archived,
       }));
-      if (m.attachment && shouldAutoDownload(m.attachment)) void actions.download(m.id);
+      if (m.attachment && !m.viewOnce && shouldAutoDownload(m.attachment)) void actions.download(m.id);
       if (!rc.fromMe) {
         if (visible) void client.sendReceipt(rc.fromUserId, [m.id], 'read');
         else if (c.t === 'sos' || !get().conversations.find((x) => x.peer === rc.peerUserId)?.muted) playTone();
@@ -369,6 +386,14 @@ async function onContent(rc: ReceivedContent) {
       if (!target || target.fromMe !== rc.fromMe || (!rc.fromMe && authorOf(target) !== rc.fromUserId)) return;
       if (c.t === 'delete') await dropMedia(target);
       await putMessage(c.t === 'edit' ? { ...target, body: c.body, edited: true } : { ...target, body: '', deleted: true, reactions: {}, attachment: undefined });
+      return;
+    }
+    case 'opened': {
+      const target = await getMessage(c.target);
+      if (!target?.viewOnce || target.opened) return;
+      // The recipient (or our own other device) opened it: forget the media everywhere.
+      await markOpened(target);
+      if (target.fromMe && target.viewOnceMediaId) void client.api(`/media/${target.viewOnceMediaId}`, { method: 'DELETE' }).catch(() => undefined);
       return;
     }
     case 'reaction': {
@@ -402,6 +427,20 @@ async function onContent(rc: ReceivedContent) {
     case 'groupcall':
       handleCallSignal(rc);
       return;
+    case 'sos_live': {
+      const target = await getMessage(c.target);
+      // Only the SOS author's updates count, and only newer ones (they can arrive out of order).
+      if (!target || target.kind !== 'sos' || target.fromMe !== rc.fromMe || (!rc.fromMe && authorOf(target) !== rc.fromUserId)) return;
+      if (target.liveUpdatedAt && target.liveUpdatedAt >= c.sentAt && !c.ended) return;
+      await putMessage({
+        ...target,
+        ...(c.location ? { location: c.location } : {}),
+        ...(c.battery !== undefined ? { battery: c.battery } : {}),
+        liveUpdatedAt: Math.max(target.liveUpdatedAt ?? 0, c.sentAt),
+        ...(c.ended ? { liveEnded: true } : {}),
+      });
+      return;
+    }
     case 'sos_ack': {
       const target = await getMessage(c.target);
       if (target) await putMessage({ ...target, sosAcknowledged: true });
@@ -420,6 +459,10 @@ async function onContent(rc: ReceivedContent) {
         await actions.setPrefs(patch as Partial<Prefs>, false);
       }
       if (c.read) await upsertConversation(c.read.with, { unread: 0 });
+      if (c.appLock !== undefined) {
+        await applySharedLock(c.appLock);
+        if (!c.appLock) set({ locked: false, hiddenUnlocked: false });
+      }
       return;
     }
   }
@@ -492,10 +535,15 @@ client.on('connection', (s) => {
   set({ connection: s });
   if (s === 'online') set({ lastSyncAt: Date.now() });
 });
+client.on('device', (d) => {
+  // A newly signed-in device of ours gets this device's app lock, so every device asks for the same PIN.
+  if (d.kind === 'linked') void sharedLock().then((l) => l && syncToOwnDevices({ appLock: l }));
+});
 client.on('device', (d) => notify(d.kind === 'linked' ? `New sign-in: ${d.device.name} (${d.device.platform}). If this wasn't you, remove it in Settings → Devices.` : `Device removed: ${d.device.name}`));
 client.on('identityChanged', ({ userId }) => set({ identityWarnings: { ...get().identityWarnings, [userId]: true } }));
 client.on('decryptError', () => notify('A message could not be decrypted. Ask the sender to resend it.', 'error'));
 client.on('signedOut', ({ reason }) => {
+  stopWatching();
   void wipeLocalData();
   set({ signedIn: false, me: null, conversations: [], messages: [], activePeer: null });
   notify(reason);
@@ -555,6 +603,7 @@ export const actions = {
         .then((mediaLimits) => set({ mediaLimits }))
         .catch(() => undefined);
       void resumeUploads();
+      void resumeLiveSos();
       void actions.loadGroups();
       try {
         const me = await client.me();
@@ -929,13 +978,31 @@ export const actions = {
     await client.retry(id);
   },
 
-  async sendSos(peers: string[], body: string, location?: { lat: number; lng: number; accuracy?: number }, battery?: number) {
+  async sendSos(peers: string[], body: string, location?: { lat: number; lng: number; accuracy?: number }, battery?: number, live = false) {
+    const now = Date.now();
+    const liveUntil = live ? now + LIVE_SOS_MS : undefined;
+    const targets: LiveShare['targets'] = [];
     for (const peer of peers) {
-      const content: Content = { t: 'sos', id: client.newId(), conversationWith: peer, body, location, battery, sentAt: Date.now() };
-      await putMessage({ id: content.id, peer, fromMe: true, kind: 'sos', body, sentAt: content.sentAt, status: 'pending', location, battery });
+      const content: Content = { t: 'sos', id: client.newId(), conversationWith: peer, body, location, battery, sentAt: now, ...(liveUntil ? { liveUntil } : {}) };
+      await putMessage({ id: content.id, peer, fromMe: true, kind: 'sos', body, sentAt: content.sentAt, status: 'pending', location, battery, ...(liveUntil ? { liveUntil, liveUpdatedAt: now } : {}) });
       await upsertConversation(peer, { lastMessageAt: content.sentAt, lastPreview: '🆘 Emergency SOS', archived: false });
       await sendTo(peer, content, { priority: 'emergency' });
+      targets.push({ peer, sosId: content.id });
     }
+    if (liveUntil) {
+      // A new SOS replaces any live share still running.
+      if (liveShare) await actions.stopLiveSos();
+      await startLiveSos({ targets, until: liveUntil, startedAt: now }, location);
+    }
+  },
+
+  /** Stops sharing live location now and tells the receivers. */
+  async stopLiveSos() {
+    const share = liveShare;
+    stopWatching();
+    await idbKV.del('liveSos');
+    set({ liveSos: null });
+    if (share) await sendLiveUpdate(share, undefined, true).catch(() => undefined);
   },
 
   async acknowledgeSos(m: LocalMessage) {
@@ -944,8 +1011,11 @@ export const actions = {
   },
 
   /** Encrypts and uploads a file, then sends its key inside an E2E message. */
-  async sendFile(peer: string, file: File | PreparedFile, caption = '') {
+  async sendFile(peer: string, file: File | PreparedFile, caption = '', opts: { viewOnce?: boolean } = {}) {
     const prepared = 'meta' in file ? file : await prepareFile(file, { compressImages: get().prefs.compressImages });
+    const viewOnce = !!opts.viewOnce && (prepared.meta.kind === 'image' || prepared.meta.kind === 'video');
+    // No preview image travels with view-once media: nothing to see before it is opened.
+    if (viewOnce) prepared.meta = { ...prepared.meta, thumbnail: undefined };
     const max = get().mediaLimits?.maxBytes;
     if (max && prepared.meta.size > max) throw new Error(`Files up to ${Math.round(max / 1024 / 1024)} MB can be sent.`);
     const conv = get().conversations.find((c) => c.peer === peer);
@@ -959,11 +1029,36 @@ export const actions = {
       status: 'pending',
       pendingAttachment: prepared.meta,
       expiresIn: conv?.timer || undefined,
+      ...(viewOnce ? { viewOnce: true } : {}),
     };
     await attachBlob(m.id, prepared.blob);
     await putMessage(m);
     await upsertConversation(peer, { lastMessageAt: m.sentAt, lastPreview: preview(m) });
     await uploadAndSend(m.id);
+  },
+
+  /**
+   * Opens a view-once photo or video: downloads and decrypts it into memory only (never saved),
+   * marks it opened on every device and tells the sender. Returns an object URL that the viewer revokes on close.
+   */
+  async openViewOnce(id: string): Promise<{ url: string; kind: 'image' | 'video'; mime: string }> {
+    const m = await getMessage(id);
+    if (!m?.viewOnce || m.fromMe || m.opened || !m.attachment) throw new Error('This item can no longer be opened.');
+    const a = m.attachment;
+    setTransfer(id, { dir: 'down', progress: 0 });
+    let plain: Uint8Array;
+    try {
+      plain = await downloadMedia(client, a, { onProgress: (r, t) => setTransfer(id, { dir: 'down', progress: t ? r / t : 1 }) });
+    } catch (e) {
+      throw new Error(e instanceof MediaError ? e.message : `Could not open: ${errorText(e)}`);
+    } finally {
+      setTransfer(id, null);
+    }
+    const url = URL.createObjectURL(new Blob([plain as BlobPart], { type: a.mime }));
+    await markOpened(m);
+    void client.sendReceipt(m.from ?? m.peer, [m.id], 'read');
+    await sendTo(m.peer, { t: 'opened', id: client.newId(), target: m.id, sentAt: Date.now() });
+    return { url, kind: a.kind === 'video' ? 'video' : 'image', mime: a.mime };
   },
 
   async retryUpload(id: string) {
@@ -1049,10 +1144,16 @@ async function uploadAndSend(id: string) {
       sentAt: m.sentAt,
       ...(m.body ? { caption: m.body } : {}),
       ...(m.expiresIn ? { expiresIn: m.expiresIn } : {}),
+      ...(m.viewOnce ? { viewOnce: true } : {}),
     };
     const latest = (await getMessage(id)) ?? m;
     await putMessage({ ...latest, attachment, pendingAttachment: undefined, status: 'pending' });
     await sendTo(m.peer, content);
+    if (m.viewOnce) {
+      // The sender cannot reopen view-once media either: the local copy goes once it is sent.
+      await dropMedia(m);
+      await putMessage({ ...((await getMessage(id)) ?? latest), attachment: undefined, pendingAttachment: { ...m.pendingAttachment, name: '' }, viewOnceMediaId: attachment.mediaId });
+    }
   } catch (e) {
     const latest = (await getMessage(id)) ?? m;
     await putMessage({ ...latest, status: 'failed', error: e instanceof MediaError || e instanceof Error ? e.message : 'Upload failed' });
@@ -1066,6 +1167,102 @@ async function uploadAndSend(id: string) {
 async function resumeUploads() {
   const pending = (await (await db()).getAll('messages')).filter((m) => m.fromMe && m.pendingAttachment && !m.attachment && m.status !== 'failed');
   for (const m of pending) void uploadAndSend(m.id);
+}
+
+// ---------------- SOS live location ----------------
+//
+// After an SOS with live location, the position is sent again whenever it changes noticeably
+// (or at least every minute) for up to 7 hours, end-to-end encrypted to the same people.
+// Browsers only provide location while CONNECT is open, so sharing pauses while it is closed
+// and resumes on reopening until the 7 hours are up.
+
+export const LIVE_SOS_MS = 7 * 3600_000;
+type LiveShare = { targets: { peer: string; sosId: string }[]; until: number; startedAt: number };
+let liveShare: LiveShare | null = null;
+let liveWatchId: number | null = null;
+let liveTimer: ReturnType<typeof setInterval> | null = null;
+let lastFix: { lat: number; lng: number; accuracy?: number } | undefined;
+let lastSent: { at: number; lat: number; lng: number } | null = null;
+
+function metres(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+  const R = 6_371_000;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+async function batteryLevel() {
+  if (!get().prefs.shareBattery) return undefined;
+  return (navigator as { getBattery?: () => Promise<{ level: number }> }).getBattery?.().then((b) => b.level).catch(() => undefined);
+}
+
+async function sendLiveUpdate(share: LiveShare, location: typeof lastFix, ended = false) {
+  const sentAt = Date.now();
+  const battery = ended ? undefined : await batteryLevel();
+  for (const t of share.targets) {
+    // Updates expire on the server after an hour: a stale position is not worth delivering later.
+    await client.send(t.peer, { t: 'sos_live', id: client.newId(), target: t.sosId, location, battery, sentAt, ...(ended ? { ended: true } : {}) }, ended ? { priority: 'emergency' } : { ttlSec: 3600 });
+    const mine = await getMessage(t.sosId);
+    if (mine) await putMessage({ ...mine, ...(location ? { location } : {}), ...(battery !== undefined ? { battery } : {}), liveUpdatedAt: sentAt, ...(ended ? { liveEnded: true } : {}) });
+  }
+  if (location) lastSent = { at: sentAt, lat: location.lat, lng: location.lng };
+  const cur = get().liveSos;
+  if (cur && !ended) set({ liveSos: { ...cur, lastSentAt: sentAt, count: cur.count + 1, error: undefined } });
+}
+
+function stopWatching() {
+  if (liveWatchId !== null) navigator.geolocation?.clearWatch(liveWatchId);
+  if (liveTimer) clearInterval(liveTimer);
+  liveWatchId = null;
+  liveTimer = null;
+  liveShare = null;
+  lastSent = null;
+}
+
+async function startLiveSos(share: LiveShare, first?: typeof lastFix) {
+  stopWatching();
+  liveShare = share;
+  lastFix = first;
+  if (first) lastSent = { at: Date.now(), lat: first.lat, lng: first.lng };
+  await idbKV.set('liveSos', share);
+  set({ liveSos: { until: share.until, startedAt: share.startedAt, lastSentAt: first ? Date.now() : 0, count: 0 } });
+  if (!('geolocation' in navigator)) return set({ liveSos: { ...get().liveSos!, error: 'This device cannot share its location.' } });
+  liveWatchId = navigator.geolocation.watchPosition(
+    (p) => {
+      lastFix = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };
+      // Send when moved 25 m or more, but not more than every 15 seconds.
+      if (liveShare && (!lastSent || (Date.now() - lastSent.at >= 15_000 && metres(lastSent, lastFix) >= 25))) void sendLiveUpdate(liveShare, lastFix).catch(() => undefined);
+    },
+    (e) => {
+      const cur = get().liveSos;
+      if (cur) set({ liveSos: { ...cur, error: e.code === e.PERMISSION_DENIED ? 'Location permission is off. Allow it to keep sharing.' : 'Location is unavailable right now.' } });
+    },
+    { enableHighAccuracy: true, maximumAge: 10_000, timeout: 30_000 },
+  );
+  liveTimer = setInterval(() => {
+    if (!liveShare) return;
+    if (Date.now() >= liveShare.until) return void actions.stopLiveSos();
+    // A heartbeat at least once a minute, so receivers see it is still live even when standing still.
+    if (lastFix && (!lastSent || Date.now() - lastSent.at >= 60_000)) void sendLiveUpdate(liveShare, lastFix).catch(() => undefined);
+  }, 5_000);
+}
+
+/** After a restart, carry on sharing if the 7 hours are not over yet. */
+async function resumeLiveSos() {
+  const share = await idbKV.get<LiveShare>('liveSos');
+  if (!share) return;
+  if (share.until <= Date.now()) {
+    await idbKV.del('liveSos');
+    liveShare = share;
+    return actions.stopLiveSos();
+  }
+  await startLiveSos(share);
+}
+
+/** Shares the current app lock (or its removal) with the user's other devices. */
+export async function syncAppLock() {
+  await syncToOwnDevices({ appLock: await sharedLock() });
 }
 
 async function syncToOwnDevices(payload: Omit<Extract<Content, { t: 'sync' }>, 't' | 'id' | 'sentAt'>) {

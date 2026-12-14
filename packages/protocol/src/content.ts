@@ -75,7 +75,11 @@ export const ContentSchema = z.discriminatedUnion('t', [
     replyTo: z.string().uuid().optional(),
     forwarded: z.boolean().optional(),
     expiresIn: z.number().int().nonnegative().optional(),
+    /** View once: the recipient can open the photo or video one time; it is then deleted on every device and on the server. */
+    viewOnce: z.boolean().optional(),
   }),
+  /** Tells the sender (and the recipient's own devices) that a view-once photo or video was opened. */
+  z.object({ t: z.literal('opened'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number() }),
   z.object({ t: z.literal('edit'), id: z.string().uuid(), target: z.string().uuid(), body: z.string().max(64 * 1024), sentAt: z.number() }),
   z.object({ t: z.literal('delete'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number() }),
   z.object({ t: z.literal('reaction'), id: z.string().uuid(), target: z.string().uuid(), emoji: z.string().max(16), remove: z.boolean().optional(), sentAt: z.number() }),
@@ -87,6 +91,18 @@ export const ContentSchema = z.discriminatedUnion('t', [
     body: z.string().max(1000),
     location: z.object({ lat: z.number(), lng: z.number(), accuracy: z.number().optional() }).optional(),
     battery: z.number().min(0).max(1).optional(),
+    sentAt: z.number(),
+    /** Live location: updates follow as `sos_live` until this time (at most 7 hours). */
+    liveUntil: z.number().optional(),
+  }),
+  /** A live-location update for an SOS (end-to-end encrypted like everything else). `ended` stops sharing early. */
+  z.object({
+    t: z.literal('sos_live'),
+    id: z.string().uuid(),
+    target: z.string().uuid(),
+    location: z.object({ lat: z.number(), lng: z.number(), accuracy: z.number().optional() }).optional(),
+    battery: z.number().min(0).max(1).optional(),
+    ended: z.boolean().optional(),
     sentAt: z.number(),
   }),
   z.object({
@@ -150,6 +166,14 @@ export const ContentSchema = z.discriminatedUnion('t', [
     read: z.object({ with: z.string().uuid(), upTo: z.number() }).optional(),
     /** Device-independent preferences (theme, notification and media settings). */
     prefs: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+    /**
+     * App lock shared with the user's own devices: the PBKDF2 salt and hash of the PIN (never the PIN itself),
+     * end-to-end encrypted like all sync. null turns the lock off. Biometric unlock stays per device.
+     */
+    appLock: z
+      .object({ salt: z.string().max(64), hash: z.string().max(128), timeoutSec: z.number().int().min(0).max(86_400) })
+      .nullable()
+      .optional(),
   }),
 ]);
 export type Content = z.infer<typeof ContentSchema>;

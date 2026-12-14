@@ -3,9 +3,9 @@ import { actions, callLabel, client, errorText, memberName, notify, useApp } fro
 import { startCall, startGroupCall } from '../lib/calls';
 import { ConversationPicker, Modal } from './Pickers';
 import { GroupInfo } from './Groups';
-import { AttachmentView, VoiceRecorder } from './Media';
+import { AttachmentView, ViewOnceBadge, VoiceRecorder } from './Media';
 import type { LocalMessage } from '../lib/idb';
-import { Avatar, Group, Row, Sheet, Segmented } from './kit';
+import { Avatar, Group, Row, Sheet, Segmented, Switch } from './kit';
 import { useChatWallpaper, WallpaperLayer, WallpaperSheet } from './Wallpaper';
 import { IconImage, IconBell, IconBellOff, IconTrash, IconUserX, IconMoreV, IconAlert, IconArchive, IconBack, IconCheck, IconChecks, IconClock, IconEye, IconLock, IconMic, IconMore, IconPaperclip, IconPhone, IconPin, IconPlus, IconSearch, IconSend, IconShield, IconTimer, IconUser, IconUsers, IconVideo, IconX } from './icons';
 
@@ -72,12 +72,19 @@ export function ChatView({ peer }: { peer: string }) {
     }
   }
 
-  async function sendFiles(files: Iterable<File>) {
-    const caption = text.trim();
+  const [staged, setStaged] = useState<File[] | null>(null);
+  /** Photos and videos get a short review sheet (caption, view once); other files go straight out. */
+  function pickFiles(files: File[]) {
+    if (!files.length) return;
+    if (files.some((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))) setStaged(files);
+    else void sendFiles(files);
+  }
+  async function sendFiles(files: Iterable<File>, opts: { viewOnce?: boolean; caption?: string } = {}) {
+    const caption = opts.caption ?? text.trim();
     let first = true;
     for (const f of files) {
       try {
-        await actions.sendFile(peer, f, first ? caption : '');
+        await actions.sendFile(peer, f, first ? caption : '', { viewOnce: opts.viewOnce });
         if (first && caption) setText('');
         first = false;
       } catch (e) {
@@ -144,7 +151,7 @@ export function ChatView({ peer }: { peer: string }) {
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        void sendFiles(e.dataTransfer.files);
+        pickFiles(Array.from(e.dataTransfer.files));
       }}
     >
       {wall && <WallpaperLayer wp={wall} />}
@@ -280,6 +287,20 @@ export function ChatView({ peer }: { peer: string }) {
           onClose={() => setSharing(false)}
         />
       )}
+      {staged && (
+        <SendMediaSheet
+          files={staged}
+          allowViewOnce={!isGroup}
+          initialCaption={text.trim()}
+          onClose={() => setStaged(null)}
+          onSend={(viewOnce, caption) => {
+            const files = staged;
+            setStaged(null);
+            if (caption === text.trim()) setText('');
+            void sendFiles(files, { viewOnce, caption });
+          }}
+        />
+      )}
       {scheduling && (
         <SchedulePicker
           onPick={(t) => {
@@ -362,7 +383,7 @@ export function ChatView({ peer }: { peer: string }) {
             multiple
             hidden
             onChange={(e) => {
-              if (e.target.files) void sendFiles(Array.from(e.target.files));
+              if (e.target.files) pickFiles(Array.from(e.target.files));
               e.target.value = '';
             }}
           />
@@ -375,7 +396,7 @@ export function ChatView({ peer }: { peer: string }) {
                 const files = Array.from(e.clipboardData.files);
                 if (files.length) {
                   e.preventDefault();
-                  void sendFiles(files);
+                  pickFiles(files);
                 }
               }}
               rows={1}
@@ -425,6 +446,74 @@ function StatusIcon({ m }: { m: LocalMessage }) {
   if (m.status === 'pending' || m.status === 'sending') return <IconClock width={13} height={13} />;
   if (m.status === 'sent') return <IconCheck width={13} height={13} />;
   return <IconChecks width={14} height={14} className={m.status === 'read' ? 'text-accent opacity-100' : ''} />;
+}
+
+function SendMediaSheet({ files, allowViewOnce, initialCaption, onSend, onClose }: { files: File[]; allowViewOnce: boolean; initialCaption: string; onSend: (viewOnce: boolean, caption: string) => void; onClose: () => void }) {
+  const [viewOnce, setViewOnce] = useState(false);
+  const [caption, setCaption] = useState(initialCaption);
+  const urls = useMemo(() => files.map((f) => (f.type.startsWith('image/') || f.type.startsWith('video/') ? URL.createObjectURL(f) : null)), [files]);
+  useEffect(() => () => urls.forEach((u) => u && URL.revokeObjectURL(u)), [urls]);
+  const onlyMedia = files.every((f) => f.type.startsWith('image/') || f.type.startsWith('video/'));
+  const photos = files.filter((f) => f.type.startsWith('image/')).length;
+  const videos = files.filter((f) => f.type.startsWith('video/')).length;
+  const what = [photos && `${photos} photo${photos > 1 ? 's' : ''}`, videos && `${videos} video${videos > 1 ? 's' : ''}`, files.length - photos - videos && `${files.length - photos - videos} file${files.length - photos - videos > 1 ? 's' : ''}`].filter(Boolean).join(', ');
+  return (
+    <Sheet title={`Send ${what}`} onClose={onClose}>
+      <div className="no-scrollbar -mx-1 mb-4 flex gap-2 overflow-x-auto px-1">
+        {files.map((f, i) => (
+          <div key={i} className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl bg-ink-100 dark:bg-white/[0.06]">
+            {urls[i] && f.type.startsWith('image/') && <img src={urls[i]!} alt="" className={`h-full w-full object-cover transition ${viewOnce ? 'blur-md' : ''}`} />}
+            {urls[i] && f.type.startsWith('video/') && <video src={urls[i]!} muted playsInline className={`h-full w-full object-cover transition ${viewOnce ? 'blur-md' : ''}`} />}
+            {!urls[i] && <div className="grid h-full place-items-center p-2 text-center text-[11px] muted">{f.name}</div>}
+            {viewOnce && urls[i] && (
+              <span className="absolute inset-0 grid place-items-center">
+                <ViewOnceBadge size={34} />
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+      <input className="input mb-3" placeholder="Add a caption" value={caption} onChange={(e) => setCaption(e.target.value)} aria-label="Caption" />
+      {allowViewOnce && onlyMedia && (
+        <Group footer="They can open it one time. It then disappears from their device, yours and the server. No preview is sent. Screenshots can’t be blocked on every device, so only send to people you trust.">
+          <Row icon={<ViewOnceBadge size={20} />} title="View once" detail="Opens one time, then it’s gone">
+            <Switch checked={viewOnce} onChange={setViewOnce} label="View once" />
+          </Row>
+        </Group>
+      )}
+      <button className="btn-primary mt-4 w-full !py-3.5" onClick={() => onSend(viewOnce, caption.trim())}>
+        <IconSend width={18} height={18} /> Send{viewOnce ? ' · view once' : ''}
+      </button>
+    </Sheet>
+  );
+}
+
+/** Live-location state on an SOS bubble. */
+function LiveStatus({ m }: { m: LocalMessage }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 15_000);
+    return () => clearInterval(t);
+  }, []);
+  const live = !m.liveEnded && Date.now() < m.liveUntil!;
+  const updated = m.liveUpdatedAt ? Math.round((Date.now() - m.liveUpdatedAt) / 60_000) : null;
+  return (
+    <div className={`mt-2 flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs font-medium ${live ? 'bg-red-500/15' : 'bg-black/5 dark:bg-white/5'}`}>
+      {live ? (
+        <span className="relative flex h-2 w-2">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-70" />
+          <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500" />
+        </span>
+      ) : (
+        <span className="h-2 w-2 rounded-full bg-current opacity-40" />
+      )}
+      <span>
+        {live
+          ? `Live location · until ${new Date(m.liveUntil!).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${updated !== null ? ` · updated ${updated < 1 ? 'just now' : `${updated} min ago`}` : ''}`
+          : `Live location ended${m.liveUpdatedAt ? ` · last seen ${new Date(m.liveUpdatedAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : ''}`}
+      </span>
+    </div>
+  );
 }
 
 function SchedulePicker({ onPick, onClose }: { onPick: (t: number) => void; onClose: () => void }) {
@@ -490,6 +579,7 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
             </div>
           )}
           {m.battery !== undefined && <div className="text-xs">Battery: {Math.round(m.battery * 100)}%</div>}
+          {m.liveUntil && <LiveStatus m={m} />}
           <div className="mt-2 flex items-center justify-between gap-3 text-xs">
             <span>{mine ? (m.sosAcknowledged ? '✔ Acknowledged by recipient' : m.status === 'failed' ? 'Failed to send' : m.status === 'delivered' || m.status === 'read' ? 'Delivered — awaiting acknowledgement' : m.status === 'sent' ? 'Sent — not yet delivered' : 'Sending…') : m.sosAcknowledged ? 'You acknowledged this' : ''}</span>
             {!mine && !m.sosAcknowledged && (
@@ -577,7 +667,7 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
               ))}
             </div>
             {!m.scheduledFor && <MenuItem onClick={() => (onReply(), setOpen(false))}>Reply</MenuItem>}
-            {!m.scheduledFor && (m.attachment || m.kind === 'text' || m.kind === 'contact') && <MenuItem onClick={() => (setForwarding(true), setOpen(false))}>Forward</MenuItem>}
+            {!m.scheduledFor && !m.viewOnce && (m.attachment || m.kind === 'text' || m.kind === 'contact') && <MenuItem onClick={() => (setForwarding(true), setOpen(false))}>Forward</MenuItem>}
             {!m.scheduledFor && <MenuItem onClick={() => (actions.pinMessage(m, !m.pinned), setOpen(false))}>{m.pinned ? 'Unpin' : 'Pin'}</MenuItem>}
             {!mine && m.body && (
               <MenuItem onClick={() => (actions.translate(m).catch((e) => notify(errorText(e), 'error')), setOpen(false))}>Translate (on device)</MenuItem>

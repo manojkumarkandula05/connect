@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { acceptCall, declineCall, hangUp, joinGroupCall, leaveGroupCall, toggleCamera, toggleGroupCamera, toggleGroupMute, toggleMute, toggleScreenShare, useCall } from '../lib/calls';
+import { acceptCall, declineCall, hangUp, joinGroupCall, leaveGroupCall, toggleCamera, toggleGroupCamera, toggleGroupMute, toggleMute, toggleScreenShare, switchCamera, canShareScreen, useCall } from '../lib/calls';
 import { errorText, notify, useApp } from '../lib/engine';
 import { Avatar } from './kit';
 import { IconMic, IconPhone, IconScreen, IconVideo } from './icons';
@@ -93,7 +93,7 @@ export function CallOverlay() {
           </button>
         </div>
       ) : call.status !== 'ended' ? (
-        <Controls muted={call.muted} cameraOff={call.cameraOff} video={call.video} sharing={call.sharing} onMute={toggleMute} onCamera={toggleCamera} onShare={() => toggleScreenShare().catch((e) => notify(errorText(e), 'error'))} onHangUp={hangUp} />
+        <Controls muted={call.muted} cameraOff={call.cameraOff} video={call.video} sharing={call.sharing} onMute={toggleMute} onCamera={toggleCamera} onShare={canShareScreen ? () => toggleScreenShare().catch((e) => notify(errorText(e), 'error')) : undefined} onFlip={canShareScreen ? undefined : () => switchCamera().catch((e) => notify(errorText(e), 'error'))} onHangUp={hangUp} />
       ) : (
         <div />
       )}
@@ -112,7 +112,7 @@ function Tile({ name, tracks, muted }: { name: string; tracks?: MediaStream | Me
   );
 }
 
-function Controls(p: { muted: boolean; cameraOff: boolean; video: boolean; sharing?: boolean; onMute: () => unknown; onCamera: () => unknown; onShare?: () => unknown; onHangUp: () => unknown }) {
+function Controls(p: { muted: boolean; cameraOff: boolean; video: boolean; sharing?: boolean; onMute: () => unknown; onCamera: () => unknown; onShare?: () => unknown; onFlip?: () => unknown; onHangUp: () => unknown }) {
   const toggle = (on: boolean) => `${roundBtn} ${on ? 'bg-white text-ink-900' : 'bg-white/15 hover:bg-white/25'}`;
   return (
     <div className="relative mb-6 flex items-center justify-center gap-3 rounded-full bg-white/10 p-3 backdrop-blur-2xl">
@@ -127,6 +127,15 @@ function Controls(p: { muted: boolean; cameraOff: boolean; video: boolean; shari
       {p.onShare && p.video && (
         <button className={toggle(!!p.sharing)} onClick={() => void p.onShare!()} aria-label="Share screen" title="Share screen">
           <IconScreen />
+        </button>
+      )}
+      {p.onFlip && p.video && (
+        <button className={toggle(false)} onClick={() => void p.onFlip!()} disabled={p.cameraOff} aria-label="Switch camera" title="Switch camera">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1.4-2h5.8l1.4 2h1.2A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z" />
+            <path d="M9 12.2a3 3 0 0 1 5.2-1.7M15 13.3a3 3 0 0 1-5.2 1.7" />
+            <path d="M14.4 8.6v2h-2M9.6 16.9v-2h2" />
+          </svg>
         </button>
       )}
       <button className={`${roundBtn} !h-14 !w-14 bg-[#ef4444] hover:brightness-110`} onClick={() => void p.onHangUp()} aria-label="End call">

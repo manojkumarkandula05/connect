@@ -190,6 +190,19 @@ Without a TURN relay, voice and video calls often fail when one person is on mob
 
 ---
 
+## Step 6: Notifications when CONNECT is closed (free)
+
+Background notifications use Web Push, which needs one key pair (free, no account):
+
+1. Run `npx web-push generate-vapid-keys` (or copy the two `VAPID_` lines already in `apps/server/.env`).
+2. In Render → connect-chat → **Environment**, add `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` with those values and save.
+3. Open the website on each phone or computer, tap **Turn on** on the Chats screen (or Settings → Notifications) and allow notifications.
+
+Notes:
+- On Android, install the website (Chrome menu → *Add to Home screen* / *Install app*); on iPhone, Safari → Share → *Add to Home Screen* (iOS 16.4+), then allow notifications from the installed app.
+- A single grey tick means "sent, not yet delivered": the other phone has not been online since. With notifications on, their phone is woken up and the message is delivered.
+- The Android app built with Capacitor (APK) cannot use Web Push; it would need Firebase Cloud Messaging (a free Google account and a `google-services.json`). Use the installed website for notifications until then.
+
 ## Testing at home before all of that
 
 You can use everything except real sign-in emails right now:
