@@ -208,10 +208,26 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
       if (r.sender_user_id === me.userId) continue; // own-device sync copies need no receipt
       bySender.set(r.sender_user_id, [...(bySender.get(r.sender_user_id) ?? []), r.message_id]);
     }
-    for (const [sender, messageIds] of bySender) {
-      this.bus.toUser(sender, SOCKET_EVENTS.receipt, { messageIds, fromUserId: me.userId, status: 'delivered', at: Date.now() });
-    }
+    for (const [sender, messageIds] of bySender) await this.relayReceipt(sender, { messageIds, fromUserId: me.userId, status: 'delivered', at: Date.now() });
     return rows.length;
+  }
+
+  /**
+   * Sends a receipt to every device of `toUserId` right away, and also queues it per device: a phone whose
+   * app was in the background (socket asleep) gets it the moment it reconnects, so all devices show the same ticks.
+   */
+  async relayReceipt(toUserId: string, payload: { messageIds: string[]; fromUserId: string; status: 'delivered' | 'read'; at: number }) {
+    this.bus.toUser(toUserId, SOCKET_EVENTS.receipt, payload);
+    await this.db.query(
+      `INSERT INTO receipt_queue (device_id, payload) SELECT id, $2::jsonb FROM devices WHERE user_id = $1 AND revoked_at IS NULL`,
+      [toUserId, JSON.stringify(payload)],
+    );
+  }
+
+  /** Receipts queued for this device (oldest first); they are removed as they are handed over. */
+  async pendingReceipts(deviceId: string) {
+    const { rows } = await this.db.query<{ payload: unknown }>('DELETE FROM receipt_queue WHERE device_id = $1 RETURNING id, payload', [deviceId]);
+    return (rows as { id: string; payload: unknown }[]).sort((a, b) => Number(a.id) - Number(b.id)).map((r) => r.payload);
   }
 
   async isBlocked(owner: string, other: string) {
@@ -222,6 +238,7 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
   private async sweep() {
     try {
       await this.db.query('DELETE FROM envelopes WHERE expires_at < now()');
+      await this.db.query(`DELETE FROM receipt_queue WHERE created_at < now() - interval '7 days'`);
       await this.db.query(`DELETE FROM message_dedup WHERE created_at < now() - interval '${this.cfg.ENVELOPE_TTL_DAYS + 367} days'`);
       await this.db.query(`DELETE FROM email_challenges WHERE expires_at < now() - interval '1 hour'`);
       await this.db.query(`DELETE FROM refresh_tokens WHERE expires_at < now() OR revoked_at < now() - interval '7 days'`);

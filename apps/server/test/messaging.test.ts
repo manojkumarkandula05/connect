@@ -61,6 +61,34 @@ describe('end-to-end encrypted messaging', () => {
     bob.client.disconnect();
   });
 
+  it('hands read receipts to a device that was offline when they were sent, so all devices show the same ticks', async () => {
+    const email = nextEmail();
+    const laptop = await signIn(srv, email, 'Laptop');
+    const phone = await signIn(srv, email, 'Phone');
+    const bob = await signIn(srv);
+    await Promise.all([online(laptop.client), online(bob.client)]);
+
+    const msg = text(laptop.client, bob.result.user.id, 'are you there?');
+    await laptop.client.send(bob.result.user.id, msg);
+    await waitFor(() => bob.inbox.find((m) => m.messageId === msg.id));
+
+    const laptopTicks: { status: string; messageIds: string[] }[] = [];
+    laptop.client.on('receipt', (r) => laptopTicks.push(r));
+    await bob.client.sendReceipt(laptop.result.user.id, [msg.id], 'read');
+    await waitFor(() => laptopTicks.find((r) => r.status === 'read' && r.messageIds.includes(msg.id)));
+
+    // The phone was offline (or asleep) the whole time; it gets the same blue ticks as soon as it connects.
+    const phoneTicks: { status: string; messageIds: string[] }[] = [];
+    phone.client.on('receipt', (r) => phoneTicks.push(r));
+    await online(phone.client);
+    await waitFor(() => phoneTicks.find((r) => r.status === 'read' && r.messageIds.includes(msg.id)));
+
+    // Handed over once, then removed from the queue.
+    const { rows } = await srv.db.query('SELECT 1 FROM receipt_queue WHERE device_id = $1', [phone.result.deviceId]);
+    expect(rows).toHaveLength(0);
+    for (const c of [laptop.client, phone.client, bob.client]) c.disconnect();
+  });
+
   it('stores messages for offline devices and delivers on reconnect (emergency first)', async () => {
     const alice = await signIn(srv);
     const bob = await signIn(srv);

@@ -68,3 +68,4 @@ export const IconCopy = base(['M9 9h11v11H9z', 'M5 15H4V4h11v1']);
 export const IconForward = base(['m15 14 5-5-5-5', 'M20 9H9.5A5.5 5.5 0 0 0 4 14.5V20']);
 export const IconEdit = base(['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z']);
 export const IconSmilePlus = base(['M22 11v1a10 10 0 1 1-9-10', 'M8 14s1.5 2 4 2 4-2 4-2', 'M9 9h.01', 'M15 9h.01', 'M16 5h6', 'M19 2v6']);
+export const IconGamepad = base(['M6 11h4', 'M8 9v4', 'M15 12h.01', 'M18 10h.01', 'M17.3 5H6.7a4 4 0 0 0-3.96 3.43l-.9 6.3A2.7 2.7 0 0 0 6.5 17l2-2h7l2 2a2.7 2.7 0 0 0 4.66-2.27l-.9-6.3A4 4 0 0 0 17.3 5Z']);

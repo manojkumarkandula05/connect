@@ -8,7 +8,6 @@ export interface IslandItem<T extends string> {
   danger?: boolean;
 }
 
-const SLOT = 72; // width of one tab
 const PAD = 18; // bar padding, so the bump never runs past the rounded ends
 const BAR_H = 64;
 const DOT = 54; // the floating circle
@@ -21,6 +20,7 @@ const BUMP_H = 24;
  * other tabs show their icon and label. Labels stay visible so every tab is clear.
  */
 export function IslandNav<T extends string>({ items, active, onSelect }: { items: IslandItem<T>[]; active: T; onSelect: (id: T) => void }) {
+  const SLOT = items.length > 4 ? 60 : 72; // width of one tab (narrower when there are five)
   const index = Math.max(0, items.findIndex((i) => i.id === active));
   const current = items[index]!;
   const centre = PAD + SLOT / 2 + index * SLOT;

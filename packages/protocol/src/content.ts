@@ -144,6 +144,20 @@ export const ContentSchema = z.discriminatedUnion('t', [
     video: z.boolean().optional(),
     sentAt: z.number(),
   }),
+  /**
+   * Games: a challenge to a friend and the live race that follows. Both players get the same seed, so
+   * they play the same level or puzzle; scores are exchanged as they play. Only the invite is kept in the chat.
+   */
+  z.object({
+    t: z.literal('game'),
+    id: z.string().uuid(),
+    session: z.string().uuid(),
+    game: z.string().regex(/^[a-z0-9-]{1,32}$/),
+    action: z.enum(['invite', 'join', 'decline', 'start', 'score', 'finish', 'leave']),
+    seed: z.number().int().nonnegative().optional(),
+    score: z.number().int().nonnegative().max(1e9).optional(),
+    sentAt: z.number(),
+  }),
   z.object({ t: z.literal('sos_ack'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number() }),
   /** Sent only to the sender's own other devices: keeps state in sync (drafts, archive, hidden, read). */
   z.object({

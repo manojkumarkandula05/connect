@@ -8,6 +8,9 @@ import { MessageFocus, ReactionPill, ReplyQuote, SwipeReplyHint, jumpToMessage, 
 import type { LocalMessage } from '../lib/idb';
 import { Avatar, Group, Row, Sheet, Segmented, Switch } from './kit';
 import { useChatWallpaper, WallpaperLayer, WallpaperSheet } from './Wallpaper';
+import { games } from '../lib/gameplay';
+import { gameName } from '../games/meta';
+import { GameArt } from '../games/GameArt';
 import { IconImage, IconBell, IconBellOff, IconTrash, IconUserX, IconMoreV, IconAlert, IconArchive, IconBack, IconCheck, IconChecks, IconClock, IconEye, IconLock, IconMic, IconPaperclip, IconPhone, IconPin, IconPlus, IconSearch, IconSend, IconShield, IconTimer, IconUser, IconUsers, IconVideo, IconX, IconReply, IconCopy, IconForward, IconEdit, IconGlobe, IconSmilePlus } from './icons';
 
 const CATEGORIES = ['', 'Personal', 'Work', 'Family', 'Other'];
@@ -38,7 +41,14 @@ function lastSeenLabel(p?: { online: boolean; lastSeen: number | null }) {
   if (!p) return '';
   if (p.online) return 'online';
   if (!p.lastSeen) return '';
-  return `last seen ${new Date(p.lastSeen).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`;
+  // Shown instead of "last seen": the time they went offline.
+  const d = new Date(p.lastSeen);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(p.lastSeen).setHours(0, 0, 0, 0)) / 86_400_000);
+  if (days === 0) return `busy since ${time}`;
+  if (days === 1) return `busy since yesterday, ${time}`;
+  if (days < 7) return `busy since ${d.toLocaleDateString([], { weekday: 'long' })}, ${time}`;
+  return `busy since ${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
 }
 
 export function ChatView({ peer }: { peer: string }) {
@@ -184,11 +194,11 @@ export function ChatView({ peer }: { peer: string }) {
           <IconBack width={24} height={24} />
         </button>
         <button className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-1.5 py-1 text-left transition hover:bg-ink-50 dark:hover:bg-white/[0.03]" onClick={() => setMenu(true)} aria-label="Chat details">
-          <Avatar name={conv.name} size={42} online={!isGroup && presence[peer]?.online} userId={isGroup ? undefined : peer} />
+          <Avatar name={conv.name} size={42} online={!isGroup && presence[peer]?.online} userId={isGroup ? undefined : peer} zoom />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[16px] font-medium tracking-[-0.01em]">{conv.name}</div>
             <div className={`truncate text-[12.5px] ${typing[peer] ? 'text-accent' : 'text-ink-400'}`}>
-              {typing[peer] ? 'Typing…' : isGroup ? (conv.left ? 'You left this group' : `${conv.members?.length ?? 0} members`) : presence[peer]?.online ? 'Online' : lastSeenLabel(presence[peer]) || 'Tap for info'}
+              {typing[peer] ? 'Typing…' : isGroup ? (conv.left ? 'You left this group' : `${conv.members?.length ?? 0} members`) : presence[peer]?.activity && gameName(presence[peer]!.activity!) ? <span className="text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent">🎮 playing {gameName(presence[peer]!.activity!)}…</span> : presence[peer]?.online ? 'Online' : lastSeenLabel(presence[peer]) || 'Tap for info'}
             </div>
           </div>
           {conv.timer ? (
@@ -215,7 +225,7 @@ export function ChatView({ peer }: { peer: string }) {
       {menu && (
         <Sheet title={conv.name} onClose={() => setMenu(false)}>
           <div className="mb-5 flex flex-col items-center">
-            <Avatar name={conv.name} size={84} userId={isGroup ? undefined : peer} />
+            <Avatar name={conv.name} size={84} userId={isGroup ? undefined : peer} zoom />
             <div className="mt-3 text-[20px] font-semibold tracking-tight">{conv.name}</div>
             {conv.realName && <div className="text-[13.5px] muted">~{conv.realName}</div>}
             <div className="text-[14px] muted">{isGroup ? `${conv.members?.length ?? 0} members` : conv.phone ?? lastSeenLabel(presence[peer])}</div>
@@ -605,6 +615,46 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
     );
   }
 
+  if (m.kind === 'game' && m.game) {
+    const g = m.game;
+    const stale = Date.now() - m.sentAt > 15 * 60_000;
+    const r = g.result;
+    const status = r
+      ? r.me > r.them ? `You won · ${r.me.toLocaleString()} – ${r.them.toLocaleString()}` : r.me < r.them ? `You lost · ${r.me.toLocaleString()} – ${r.them.toLocaleString()}` : `Tie · ${r.me.toLocaleString()}`
+      : g.status === 'declined' ? (mine ? 'Declined' : 'You declined')
+      : g.status === 'joined' ? (mine ? 'Accepted' : 'You joined')
+      : stale ? 'Expired'
+      : mine ? 'Waiting for them…' : null;
+    return (
+      <div className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
+        <div className={`w-[248px] rounded-[18px] border hairline p-3 ${onWall ? 'bg-white/90 backdrop-blur-md dark:bg-ink-900/85' : 'bg-white dark:bg-white/[0.04]'}`}>
+          <div className="flex items-center gap-3">
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[13px] bg-accent/10 text-[color-mix(in_oklab,var(--accent)_75%,black)] dark:text-accent">
+              <GameArt id={g.id} size={30} />
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-[14.5px] font-semibold">{gameName(g.id)}</span>
+              <span className="block text-[12.5px] muted">{mine ? 'You sent a challenge' : `${peerName ?? 'They'} challenged you`}</span>
+            </span>
+          </div>
+          {status ? (
+            <div className="mt-2.5 text-[12.5px] font-medium muted">{status}</div>
+          ) : (
+            <div className="mt-3 flex gap-2">
+              <button className="flex-1 rounded-full bg-accent py-2 text-[13.5px] font-semibold text-ink-950 transition active:scale-95" onClick={() => void games.join(m).catch((e) => notify(errorText(e), 'error'))}>
+                Join
+              </button>
+              <button className="flex-1 rounded-full bg-black/[0.05] py-2 text-[13.5px] font-semibold transition active:scale-95 dark:bg-white/[0.07]" onClick={() => void games.decline(m)}>
+                Decline
+              </button>
+            </div>
+          )}
+          <div className="mt-1.5 text-right text-[10.5px] muted">{new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+        </div>
+      </div>
+    );
+  }
+
   if (m.kind === 'sos') {
     return (
       <div className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
@@ -669,7 +719,7 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
           ref={bubbleRef}
           {...handlers}
           style={{ transform: dx ? `translateX(${dx}px)` : undefined, transition: dx ? 'none' : 'transform 280ms var(--ease-spring)', touchAction: 'pan-y' }}
-          className={`relative text-[15px] leading-[1.45] [-webkit-touch-callout:none] [@media(pointer:coarse)]:select-none ${open ? 'opacity-0' : ''} ${mine ? (onWall ? 'rounded-[8px] bg-[color-mix(in_oklab,var(--accent)_24%,white)] px-3.5 py-2.5 text-ink-900 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-[color-mix(in_oklab,var(--accent)_32%,#111)] dark:text-white' : m.kind === 'attachment' || m.kind === 'contact' || replied ? 'rounded-[14px] bg-accent/10 px-3 py-2.5 dark:bg-accent/15' : 'px-1 py-1 text-right') : onWall ? 'rounded-[8px] bg-white/95 px-3.5 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-ink-900/95' : 'rounded-[8px] bg-ink-50 px-3.5 py-3 dark:bg-white/[0.06]'}`}
+          className={`relative text-[15px] leading-[1.45] [-webkit-touch-callout:none] [@media(pointer:coarse)]:select-none ${open ? 'opacity-0' : ''} rounded-[16px] px-3.5 py-2 ${mine ? 'rounded-br-[6px]' : 'rounded-bl-[6px]'} ${mine ? (onWall ? 'bg-[color-mix(in_oklab,var(--accent)_24%,white)] text-ink-900 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-[color-mix(in_oklab,var(--accent)_32%,#111)] dark:text-white' : 'bg-[color-mix(in_oklab,var(--accent)_14%,white)] dark:bg-[color-mix(in_oklab,var(--accent)_20%,#0d0d0d)]') : onWall ? 'bg-white/95 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-ink-900/95' : 'bg-ink-50 dark:bg-white/[0.06]'}`}
         >
           {isGroup && !mine && m.from && <div className="mb-1 text-[12.5px] font-medium text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent">{memberName(m.peer, m.from)}</div>}
           {m.scheduledFor && <div className="mb-0.5 text-[11px] font-medium opacity-80">🕒 Scheduled for {new Date(m.scheduledFor).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</div>}
@@ -695,7 +745,7 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
                   )}
                 </div>
               )}
-              {m.body && <div className={`whitespace-pre-wrap break-words text-left ${m.kind === 'attachment' ? 'mt-1.5' : ''} ${mine && !onWall && m.kind === 'text' && !replied ? 'text-right' : ''}`}>{linkify(m.body)}</div>}
+              {m.body && <div className={`whitespace-pre-wrap break-words text-left ${m.kind === 'attachment' ? 'mt-1.5' : ''}`}>{linkify(m.body)}</div>}
               {m.translation && <div className="mt-1 border-t border-current/20 pt-1 text-[13px] italic opacity-80">{m.translation} <span className="text-[10px] not-italic">· translated on this device</span></div>}
             </>
           )}

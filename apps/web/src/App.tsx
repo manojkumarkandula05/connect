@@ -10,11 +10,14 @@ import { Sos } from './ui/Sos';
 import { Settings } from './ui/Settings';
 import { Contacts } from './ui/Groups';
 import { CallOverlay } from './ui/Call';
-import { IconChat, IconSettings, IconShield, IconSos, IconUsers } from './ui/icons';
+import { IconChat, IconGamepad, IconSettings, IconShield, IconSos, IconUsers } from './ui/icons';
+import { Games } from './ui/Games';
+import { GameScreen } from './games/GameScreen';
+import { games, useGames } from './lib/gameplay';
 import { Avatar } from './ui/kit';
 import { IslandNav } from './ui/IslandNav';
 
-type View = 'chats' | 'contacts' | 'sos' | 'settings';
+type View = 'chats' | 'contacts' | 'games' | 'sos' | 'settings';
 
 function useAutoLock() {
   const lastActive = useRef(Date.now());
@@ -63,7 +66,8 @@ function useBackNavigation(active: boolean, view: View, setView: (v: View) => vo
     let rearm: ReturnType<typeof setTimeout> | undefined;
     const onPop = () => {
       const s = state.current;
-      if (s.activePeer) actions.openChat(null);
+      if (useGames.getState().open) games.close();
+      else if (s.activePeer) actions.openChat(null);
       else if (s.view !== 'chats') setView('chats');
       else {
         // At the root: leave history without the guard for 2 seconds, so the next back exits.
@@ -125,6 +129,7 @@ export function App() {
   const nav: [View, string, typeof IconChat][] = [
     ['chats', 'Chats', IconChat],
     ['contacts', 'People', IconUsers],
+    ['games', 'Games', IconGamepad],
     ['sos', 'SOS', IconSos],
     ['settings', 'Settings', IconSettings],
   ];
@@ -188,7 +193,7 @@ export function App() {
           </div>
         ) : (
           <div key={view} className="h-full animate-fade overflow-hidden md:panel md:rounded-[28px]">
-            {view === 'contacts' ? <Contacts onOpen={() => setView('chats')} /> : view === 'sos' ? <Sos /> : <Settings />}
+            {view === 'contacts' ? <Contacts onOpen={() => setView('chats')} /> : view === 'games' ? <Games /> : view === 'sos' ? <Sos /> : <Settings />}
           </div>
         )}
 
@@ -211,6 +216,7 @@ export function App() {
         </nav>
       )}
 
+      <GameScreen />
       <CallOverlay />
       {notice && (
         <div className="pointer-events-none fixed inset-x-0 top-[max(env(safe-area-inset-top),14px)] z-[60] flex justify-center px-4">

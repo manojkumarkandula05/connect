@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { onGameContent } from './gameplay';
+import { gameName } from '../games/meta';
 import { ApiRequestError, BackupError, ConnectClient, MediaError, decryptBackup, downloadMedia, encryptBackup, uploadMedia, type ConnectionState, type OutboxItem, type ReceivedContent, type SendOptions } from '@connect/client';
 import type { Attachment, AuthResult, Platform, Content, EmailCodePurpose, GroupInfo, MediaLimits, Wallpaper } from '@connect/protocol';
 import { handleCallSignal } from './calls';
@@ -59,7 +61,7 @@ const DEFAULT_PREFS: Prefs = {
   wallpaper: '',
 };
 
-type Presence = { online: boolean; lastSeen: number | null };
+type Presence = { online: boolean; lastSeen: number | null; /** Game they are playing right now. */ activity?: string | null };
 
 interface State {
   ready: boolean;
@@ -143,6 +145,24 @@ async function loadConversations() {
   // A nickname replaces the contact's name everywhere in the app; the real name stays in realName.
   const all = (await (await db()).getAll('conversations')).map((c) => (c.nickname ? { ...c, realName: c.name, name: c.nickname } : c));
   set({ conversations: all.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastMessageAt - a.lastMessageAt) });
+  watchPresence();
+}
+
+/** Online dots and "playing…" for everyone in the chat list, not only the open chat. Subscriptions live on the socket, so they restart on reconnect. */
+let presenceWatched = new Set<string>();
+function watchPresence(reset = false) {
+  if (reset) presenceWatched = new Set();
+  if (get().connection !== 'online') return;
+  const peers = get()
+    .conversations.filter((c) => !c.isGroup && !c.hidden && !presenceWatched.has(c.peer))
+    .map((c) => c.peer)
+    .slice(0, 200);
+  if (!peers.length) return;
+  peers.forEach((p) => presenceWatched.add(p));
+  void client
+    .subscribePresence(peers)
+    .then((p) => set({ presence: { ...get().presence, ...p } }))
+    .catch(() => peers.forEach((p) => presenceWatched.delete(p)));
 }
 
 async function loadMessages(peer: string) {
@@ -158,7 +178,7 @@ async function loadMessages(peer: string) {
   if (get().activePeer === peer) set({ messages: msgs, mediaUrls: urls });
 }
 
-async function putMessage(m: LocalMessage) {
+export async function putMessage(m: LocalMessage) {
   await (await db()).put('messages', m);
   if (get().activePeer === m.peer) {
     const list = get().messages.filter((x) => x.id !== m.id);
@@ -200,11 +220,11 @@ export function memberName(peer: string, userId?: string) {
   return own?.nickname || (conv?.members?.find((m) => m.userId === userId)?.displayName ?? own?.name ?? 'Member');
 }
 
-async function getMessage(id: string) {
+export async function getMessage(id: string) {
   return (await db()).get('messages', id);
 }
 
-async function upsertConversation(peer: string, patch: Partial<Conversation> | ((c: Conversation) => Partial<Conversation>)) {
+export async function upsertConversation(peer: string, patch: Partial<Conversation> | ((c: Conversation) => Partial<Conversation>)) {
   const d = await db();
   let c = await d.get('conversations', peer);
   if (!c) {
@@ -234,6 +254,7 @@ export const preview = (m: LocalMessage) => {
   if (m.kind === 'sos') return '🆘 Emergency SOS';
   if (m.kind === 'contact') return `👤 ${m.contact?.name ?? 'Contact'}`;
   if (m.kind === 'call') return `${m.call?.video ? '📹' : '📞'} ${callLabel(m)}`;
+  if (m.kind === 'game') return `🎮 ${gameName(m.game?.id ?? '')} challenge`;
   if (m.scheduledFor) return `🕒 Scheduled: ${m.body.slice(0, 60)}`;
   const a = m.attachment ?? m.pendingAttachment;
   if (a && m.viewOnce) return m.opened ? `${a.kind === 'video' ? '🎬 Video' : '📷 Photo'} · Opened` : `${a.kind === 'video' ? '🎬 Video' : '📷 Photo'} · View once`;
@@ -449,6 +470,9 @@ async function onContent(rc: ReceivedContent) {
       });
       return;
     }
+    case 'game':
+      await onGameContent(rc);
+      return;
     case 'sos_ack': {
       const target = await getMessage(c.target);
       if (target) await putMessage({ ...target, sosAcknowledged: true });
@@ -502,6 +526,14 @@ function showNotification(peer: string, m: LocalMessage) {
   })().catch(() => undefined);
 }
 
+// Coming back to the app (phone unlocked, tab focused, network back): reconnect at once instead of waiting
+// for the back-off, so ticks and messages are current the moment you look.
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && client.wake());
+  window.addEventListener('online', () => client.wake());
+  window.addEventListener('focus', () => client.wake());
+}
+
 client.on('content', (rc) => void onContent(rc).then(() => set({ lastSyncAt: Date.now() })));
 client.on('receipt', async (r) => {
   for (const id of r.messageIds) {
@@ -551,10 +583,13 @@ client.on('group', async (e) => {
   const fresh = !get().conversations.some((x) => x.peer === g.id);
   await upsertConversation(g.id, (c) => ({ name: g.name, isGroup: true, members: g.members, left: false, lastMessageAt: c.lastMessageAt || e.at, lastPreview: c.lastPreview || (fresh ? 'Group created' : c.lastPreview) }));
 });
-client.on('presence', (p) => set({ presence: { ...get().presence, [p.userId]: { online: p.online, lastSeen: p.lastSeen } } }));
+client.on('presence', (p) => set({ presence: { ...get().presence, [p.userId]: { online: p.online, lastSeen: p.lastSeen, activity: (p as { activity?: string | null }).activity ?? null } } }));
 client.on('connection', (s) => {
   set({ connection: s });
-  if (s === 'online') set({ lastSyncAt: Date.now() });
+  if (s === 'online') {
+    set({ lastSyncAt: Date.now() });
+    watchPresence(true);
+  }
 });
 client.on('device', (d) => {
   // A newly signed-in device of ours gets this device's app lock, so every device asks for the same PIN.

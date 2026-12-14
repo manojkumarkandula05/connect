@@ -9,6 +9,7 @@ import { IconArchive, IconBellOff, IconBell, IconChat, IconCompose, IconLock, Ic
 import { client, notify } from '../lib/engine';
 import { Page, Sheet, Avatar as Av } from './kit';
 import { FindPerson } from './FindPerson';
+import { gameName } from '../games/meta';
 
 const FILTERS = ['All', 'Unread', 'Groups', 'Personal', 'Work', 'Family'] as const;
 type Filter = (typeof FILTERS)[number] | 'Archived' | 'Hidden';
@@ -227,6 +228,8 @@ function Empty({ filter, onNew }: { filter: Filter; onNew: () => void }) {
 function Row({ c, active, index, onActions }: { c: Conversation; active: boolean; index: number; onActions: () => void }) {
   const typing = useApp((s) => s.typing[c.peer]);
   const online = useApp((s) => s.presence[c.peer]?.online);
+  const activity = useApp((s) => (c.isGroup ? null : s.presence[c.peer]?.activity ?? null));
+  const playing = activity ? gameName(activity) : null;
   const unread = c.unread > 0;
   const hold = useRef<ReturnType<typeof setTimeout>>(undefined);
   const held = useRef(false);
@@ -243,7 +246,7 @@ function Row({ c, active, index, onActions }: { c: Conversation; active: boolean
         onPointerLeave={() => clearTimeout(hold.current)}
         className={`-mx-2 flex w-[calc(100%+16px)] items-center gap-3.5 rounded-[18px] px-2 text-left transition duration-200 active:scale-[0.99] ${active ? 'bg-accent/10 dark:bg-accent/15' : 'hover:bg-ink-50 dark:hover:bg-white/[0.03]'}`}
       >
-        <Av name={c.name} size={48} online={!c.isGroup && online} userId={c.isGroup ? undefined : c.peer} />
+        <Av name={c.name} size={48} online={!c.isGroup && online} userId={c.isGroup ? undefined : c.peer} zoom />
         <div className={`min-w-0 flex-1 border-b py-[14px] ${active ? 'border-transparent' : 'hairline'}`}>
           <div className="flex items-baseline justify-between gap-2">
             <span className="flex min-w-0 items-center gap-1.5">
@@ -254,8 +257,8 @@ function Row({ c, active, index, onActions }: { c: Conversation; active: boolean
             <span className={`shrink-0 text-[12px] ${unread ? 'font-medium text-ink-900 dark:text-ink-100' : 'text-ink-400'}`}>{timeLabel(c.lastMessageAt)}</span>
           </div>
           <div className="mt-1 flex items-center justify-between gap-3">
-            <span className={`truncate text-[13.5px] ${typing ? 'font-medium text-accent' : 'text-ink-500 dark:text-ink-400'}`}>
-              {typing ? 'typing…' : c.draft ? (
+            <span className={`truncate text-[13.5px] ${typing ? 'font-medium text-accent' : playing ? 'text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent' : 'text-ink-500 dark:text-ink-400'}`}>
+              {typing ? 'typing…' : playing && !unread ? `🎮 playing ${playing}…` : c.draft ? (
                 <>
                   <span className="text-[#ef4444]">Draft: </span>
                   {c.draft}

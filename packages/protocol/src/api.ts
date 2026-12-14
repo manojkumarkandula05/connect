@@ -133,6 +133,8 @@ export const PrivacySettingsSchema = z.object({
   readReceipts: z.boolean(),
   typingIndicators: z.boolean(),
   whoCanContact: z.enum(VISIBILITY),
+  /** Who can see which game you are playing ("playing Stackfall…"). Unset behaves like "everyone". */
+  activity: z.enum(VISIBILITY).optional(),
 });
 export type PrivacySettings = z.infer<typeof PrivacySettingsSchema>;
 
@@ -239,7 +241,11 @@ export const SOCKET_EVENTS = {
   revoked: 'session:revoked',
   cancel: 'message:cancel',
   groupEvent: 'group:event',
+  activity: 'activity',
 } as const;
+
+/** What the user is doing right now, shown to people who can see them online: a game id, or null when they stop. */
+export const ActivitySchema = z.object({ game: z.string().regex(/^[a-z0-9-]{1,32}$/).nullable() });
 
 // ---------- groups ----------
 

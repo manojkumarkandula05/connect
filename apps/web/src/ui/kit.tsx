@@ -27,8 +27,9 @@ function hash(s: string) {
   return Math.abs(h);
 }
 
-export function Avatar({ name, size = 44, ring, online, userId }: { name: string; size?: number; ring?: boolean; online?: boolean; /** Shows this person's profile photo when they have one. */ userId?: string }) {
+export function Avatar({ name, size = 44, ring, online, userId, zoom }: { name: string; size?: number; ring?: boolean; online?: boolean; /** Shows this person's profile photo when they have one. */ userId?: string; /** Tapping the photo opens it large, like WhatsApp. */ zoom?: boolean }) {
   const photo = useApp((st) => (userId ? st.avatarUrls[userId] : undefined));
+  const [zoomed, setZoomed] = useState(false);
   useEffect(() => {
     if (userId) ensureAvatar(userId);
   }, [userId]);
@@ -37,8 +38,22 @@ export function Avatar({ name, size = 44, ring, online, userId }: { name: string
   const lettered = words.map((p) => Array.from(p).find((ch) => /[\p{L}\p{N}]/u.test(ch))).filter(Boolean) as string[];
   const initials = (lettered.length ? lettered : words.map((p) => Array.from(p)[0]!)).slice(0, 2).join('').toUpperCase();
   const [bg, fg] = TINTS[hash(name) % TINTS.length]!;
+  const canZoom = zoom && !!photo;
   return (
-    <div className="relative shrink-0" style={{ width: size, height: size }} aria-hidden>
+    <div
+      className={`relative shrink-0 ${canZoom ? 'cursor-zoom-in' : ''}`}
+      style={{ width: size, height: size }}
+      aria-hidden={!canZoom}
+      {...(canZoom
+        ? {
+            role: 'button',
+            'aria-label': `View ${name}'s photo`,
+            onClick: (e: React.MouseEvent) => (e.stopPropagation(), setZoomed(true)),
+            onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
+          }
+        : {})}
+    >
+      {zoomed && photo && <PhotoZoom src={photo} name={name} onClose={() => setZoomed(false)} />}
       {photo ? (
         <img src={photo} alt="" draggable={false} className={`h-full w-full animate-fade select-none rounded-full object-cover ${ring ? 'ring-2 ring-white dark:ring-ink-950' : ''}`} />
       ) : (
@@ -51,6 +66,31 @@ export function Avatar({ name, size = 44, ring, online, userId }: { name: string
       )}
       {online && <span className="absolute bottom-0 right-0 rounded-full border-2 border-white bg-accent dark:border-ink-950" style={{ width: Math.max(10, size * 0.26), height: Math.max(10, size * 0.26) }} />}
     </div>
+  );
+}
+
+/** A profile photo shown large over a dimmed screen; tap anywhere (or press Escape) to close. */
+export function PhotoZoom({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [onClose]);
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[80] flex animate-fade flex-col items-center justify-center bg-black/75 p-6 backdrop-blur-md"
+      onClick={(e) => (e.stopPropagation(), onClose())}
+      onPointerDown={(e) => e.stopPropagation()}
+      role="dialog"
+      aria-label={`${name}'s photo`}
+    >
+      <div className="w-full max-w-[min(88vw,440px)] animate-pop overflow-hidden rounded-[22px] bg-ink-900 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.6)]">
+        <div className="truncate px-4 py-3 text-[16px] font-semibold text-white">{name}</div>
+        <img src={src} alt={`${name}'s profile photo`} draggable={false} className="aspect-square w-full select-none object-cover" />
+      </div>
+      <div className="mt-4 text-[13px] text-white/60">Tap anywhere to close</div>
+    </div>,
+    document.body,
   );
 }
 

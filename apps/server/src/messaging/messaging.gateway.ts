@@ -2,7 +2,7 @@ import { Inject, Logger } from '@nestjs/common';
 import { type OnGatewayConnection, type OnGatewayDisconnect, type OnGatewayInit, WebSocketGateway } from '@nestjs/websockets';
 import type { Server, Socket } from 'socket.io';
 import { z } from 'zod';
-import { ReceiptSchema, SendMessageSchema, SOCKET_EVENTS, TypingSchema, type PrivacySettings } from '@connect/protocol';
+import { ActivitySchema, ReceiptSchema, SendMessageSchema, SOCKET_EVENTS, TypingSchema, type PrivacySettings } from '@connect/protocol';
 import { DB, type Db } from '../db/db';
 import { EPHEMERAL, type EphemeralStore } from '../common/kv';
 import { TokenService, type AccessClaims } from '../auth/tokens';
@@ -25,6 +25,8 @@ const PresenceSubSchema = z.object({ userIds: z.array(z.string().uuid()).max(200
 @WebSocketGateway({ cors: { origin: (process.env.CORS_ORIGINS ?? 'http://localhost:5173').split(','), credentials: true }, maxHttpBufferSize: 1_000_000 })
 export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   private log = new Logger('Gateway');
+  /** Game each user is playing right now (in memory: it is only meaningful while they are connected). */
+  private activity = new Map<string, string>();
 
   constructor(
     @Inject(TokenService) private tokens: TokenService,
@@ -55,7 +57,7 @@ export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     this.on(socket, SOCKET_EVENTS.receipt, ReceiptSchema, async (r) => {
       if (r.status === 'read' && !(await this.privacy(me.userId)).readReceipts) return { ok: true };
       if (await this.messaging.isBlocked(r.toUserId, me.userId)) return { ok: true };
-      this.bus.toUser(r.toUserId, SOCKET_EVENTS.receipt, { messageIds: r.messageIds, fromUserId: me.userId, status: r.status, at: Date.now() });
+      await this.messaging.relayReceipt(r.toUserId, { messageIds: r.messageIds, fromUserId: me.userId, status: r.status, at: Date.now() });
       return { ok: true };
     });
     this.on(socket, SOCKET_EVENTS.typing, TypingSchema, async (t) => {
@@ -68,6 +70,12 @@ export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       }
       if (await this.messaging.isBlocked(t.toUserId, me.userId)) return { ok: true };
       this.bus.toUser(t.toUserId, SOCKET_EVENTS.typing, { fromUserId: me.userId, typing: t.typing });
+      return { ok: true };
+    });
+    this.on(socket, SOCKET_EVENTS.activity, ActivitySchema, async ({ game }) => {
+      if (game) this.activity.set(me.userId, game);
+      else this.activity.delete(me.userId);
+      await this.broadcastPresence(me.userId, true);
       return { ok: true };
     });
     this.on(socket, SOCKET_EVENTS.presenceSubscribe, PresenceSubSchema, async ({ userIds }) => {
@@ -87,6 +95,8 @@ export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     // Flush the offline queue for this device.
     const pending = await this.messaging.pending(me.deviceId);
     for (const env of pending) socket.emit(SOCKET_EVENTS.envelope, env);
+    // Ticks that changed while this device was away or asleep.
+    for (const r of await this.messaging.pendingReceipts(me.deviceId)) socket.emit(SOCKET_EVENTS.receipt, r);
   }
 
   async handleDisconnect(socket: AuthedSocket) {
@@ -95,6 +105,7 @@ export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     const remaining = await this.kv.setRemove(`online:${me.userId}`, socket.id);
     await this.db.query('UPDATE devices SET last_seen_at = now() WHERE id = $1', [me.deviceId]).catch(() => undefined);
     if (remaining === 0) {
+      this.activity.delete(me.userId);
       await this.db.query('UPDATE users SET last_seen_at = now() WHERE id = $1', [me.userId]).catch(() => undefined);
       await this.broadcastPresence(me.userId, false);
     }
@@ -122,15 +133,17 @@ export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnG
   private async presenceOf(userId: string, viewer: string) {
     const { rows } = await this.db.query<{ privacy: PrivacySettings; last_seen_at: Date | null }>('SELECT privacy, last_seen_at FROM users WHERE id = $1', [userId]);
     const u = rows[0];
-    if (!u || (viewer !== userId && (await this.messaging.isBlocked(userId, viewer)))) return { online: false, lastSeen: null };
+    if (!u || (viewer !== userId && (await this.messaging.isBlocked(userId, viewer)))) return { online: false, lastSeen: null, activity: null };
     const online = u.privacy.online !== 'nobody' && (await this.kv.setSize(`online:${userId}`)) > 0;
     const lastSeen = u.privacy.lastSeen !== 'nobody' && u.last_seen_at ? new Date(u.last_seen_at).getTime() : null;
-    return { online, lastSeen };
+    const activity = online && u.privacy.activity !== 'nobody' ? (this.activity.get(userId) ?? null) : null;
+    return { online, lastSeen, activity };
   }
 
   private async broadcastPresence(userId: string, online: boolean) {
     const p = await this.privacy(userId).catch(() => null);
     if (!p || p.online === 'nobody') return;
-    this.bus.toRoom(presenceRoom(userId), SOCKET_EVENTS.presence, { userId, online, lastSeen: online || p.lastSeen === 'nobody' ? null : Date.now() });
+    const activity = online && p.activity !== 'nobody' ? (this.activity.get(userId) ?? null) : null;
+    this.bus.toRoom(presenceRoom(userId), SOCKET_EVENTS.presence, { userId, online, lastSeen: online || p.lastSeen === 'nobody' ? null : Date.now(), activity });
   }
 }

@@ -7,7 +7,7 @@ import { db } from '../lib/idb';
 import { formatBytes } from '../lib/media';
 import { ACCENTS } from '../lib/engine';
 import { Avatar, Group, Page, Row, Segmented, Sheet, Switch } from './kit';
-import { IconBell, IconChat, IconCheck, IconChevron, IconClock, IconDatabase, IconDevices, IconDownload, IconEye, IconFingerprint, IconGlobe, IconImage, IconKeyboard, IconKey, IconLeaf, IconLock, IconLogout, IconMail, IconOnline, IconSparkle, IconTrash, IconUser } from './icons';
+import { IconBell, IconChat, IconCheck, IconChevron, IconClock, IconDatabase, IconDevices, IconDownload, IconEye, IconFingerprint, IconGlobe, IconImage, IconKeyboard, IconKey, IconLeaf, IconLock, IconLogout, IconMail, IconOnline, IconSparkle, IconTrash, IconUser, IconGamepad } from './icons';
 import { WallpaperSheet } from './Wallpaper';
 import { ProfilePhoto } from './ProfilePhoto';
 import { PhoneField, phoneE164, splitPhone, useCountry } from './phone';
@@ -220,7 +220,8 @@ export function Settings() {
       </Section>
 
       <Section title="Privacy" footer="“My contacts” currently behaves like “Everyone” on the server until server-side contact lists ship.">
-        <Select icon={ic(IconClock)} description="Who can see when you were last active." label="Last seen" value={(privacy.lastSeen as 'everyone') ?? 'everyone'} options={VIS} onChange={(v) => savePrivacy({ lastSeen: v })} />
+        <Select icon={ic(IconClock)} description="Who can see since when you've been busy (offline)." label="Busy since" value={(privacy.lastSeen as 'everyone') ?? 'everyone'} options={VIS} onChange={(v) => savePrivacy({ lastSeen: v })} />
+        <Select icon={ic(IconGamepad)} description="Who sees “playing…” on your name while you're in a game." label="Show what I'm playing" value={(privacy.activity as 'everyone') ?? 'everyone'} options={VIS} onChange={(v) => savePrivacy({ activity: v })} />
         <Select icon={ic(IconOnline)} description="Who can see when you’re online right now." label="Online status" value={(privacy.online as 'everyone') ?? 'everyone'} options={VIS} onChange={(v) => savePrivacy({ online: v })} />
         <Select icon={ic(IconUser)} description="Who can see your name and about text." label="Profile details" value={(privacy.profilePhoto as 'everyone') ?? 'everyone'} options={VIS} onChange={(v) => savePrivacy({ profilePhoto: v })} />
         <Select icon={ic(IconChat)} description="Who can start a new conversation with you." label="Who can contact me" value={(privacy.whoCanContact as 'everyone') ?? 'everyone'} options={VIS} onChange={(v) => savePrivacy({ whoCanContact: v })} />

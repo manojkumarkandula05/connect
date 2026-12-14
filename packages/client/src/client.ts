@@ -287,6 +287,7 @@ export class ConnectClient extends Emitter<Events> {
     this.socket = socket;
     socket.on('connect', () => {
       this.setState('online');
+      if (this.activityNow) socket.emit(SOCKET_EVENTS.activity, { game: this.activityNow });
       void this.flushOutbox();
       void this.replenishPreKeys();
       void this.rotateSignedPreKeyIfDue();
@@ -311,6 +312,11 @@ export class ConnectClient extends Emitter<Events> {
       this.emit('device', d);
     });
     socket.on(SOCKET_EVENTS.revoked, ({ reason }: { reason: string }) => void this.localSignOut(reason));
+  }
+
+  /** Reconnects at once (skipping socket.io's back-off), e.g. when the app comes back to the foreground. */
+  wake() {
+    if (this.socket && !this.socket.connected) this.socket.connect();
   }
 
   disconnect() {
@@ -374,9 +380,16 @@ export class ConnectClient extends Emitter<Events> {
   }
 
   async subscribePresence(userIds: string[]) {
-    const r = await this.emitWithAck<{ ok: boolean; presence: Record<string, { online: boolean; lastSeen: number | null }> }>(SOCKET_EVENTS.presenceSubscribe, { userIds });
+    const r = await this.emitWithAck<{ ok: boolean; presence: Record<string, { online: boolean; lastSeen: number | null; activity?: string | null }> }>(SOCKET_EVENTS.presenceSubscribe, { userIds });
     return r.presence;
   }
+
+  /** Tells people who can see you online which game you are playing (null when you stop). Re-sent after reconnecting. */
+  setActivity(game: string | null) {
+    this.activityNow = game;
+    if (this.socket?.connected) this.socket.emit(SOCKET_EVENTS.activity, { game });
+  }
+  private activityNow: string | null = null;
 
   // ---------------- Receive ----------------
 
