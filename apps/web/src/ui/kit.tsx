@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { IconChevron, IconX } from './icons';
+import { ensureAvatar, useApp } from '../lib/engine';
 
 /** Turns a flat tint into a top-lit two-stop gradient for glossy tiles. */
 export function tintGradient(tint?: string) {
@@ -26,7 +27,11 @@ function hash(s: string) {
   return Math.abs(h);
 }
 
-export function Avatar({ name, size = 44, ring, online }: { name: string; size?: number; ring?: boolean; online?: boolean }) {
+export function Avatar({ name, size = 44, ring, online, userId }: { name: string; size?: number; ring?: boolean; online?: boolean; /** Shows this person's profile photo when they have one. */ userId?: string }) {
+  const photo = useApp((st) => (userId ? st.avatarUrls[userId] : undefined));
+  useEffect(() => {
+    if (userId) ensureAvatar(userId);
+  }, [userId]);
   const initials = name
     .split(/\s+/)
     .filter(Boolean)
@@ -37,12 +42,16 @@ export function Avatar({ name, size = 44, ring, online }: { name: string; size?:
   const [bg, fg] = TINTS[hash(name) % TINTS.length]!;
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }} aria-hidden>
+      {photo ? (
+        <img src={photo} alt="" draggable={false} className={`h-full w-full animate-fade select-none rounded-full object-cover ${ring ? 'ring-2 ring-white dark:ring-ink-950' : ''}`} />
+      ) : (
       <div
         className={`flex h-full w-full select-none items-center justify-center rounded-full font-semibold ${ring ? 'ring-2 ring-white dark:ring-ink-950' : ''}`}
         style={{ background: bg, color: fg, fontSize: size * 0.36, letterSpacing: '-0.01em' }}
       >
         {initials || '?'}
       </div>
+      )}
       {online && <span className="absolute bottom-0 right-0 rounded-full border-2 border-white bg-accent dark:border-ink-950" style={{ width: Math.max(10, size * 0.26), height: Math.max(10, size * 0.26) }} />}
     </div>
   );

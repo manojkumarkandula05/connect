@@ -152,6 +152,8 @@ export interface PublicUser {
   phone?: string;
   displayName: string | null;
   about: string | null;
+  /** When the profile photo last changed (ms), or null when there is none or it is hidden from you. */
+  avatarAt?: number | null;
 }
 
 export interface DeviceInfo {

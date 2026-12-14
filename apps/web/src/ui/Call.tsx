@@ -58,7 +58,7 @@ export function CallOverlay() {
         <div className="grid flex-1 auto-rows-fr grid-cols-1 gap-2 p-2 sm:grid-cols-2 lg:grid-cols-3">
           <Tile name="You" tracks={group.local} muted />
           {group.participants.map((p) => (
-            <Tile key={p.id} name={conversations.find((c) => c.peer === p.id.split('.')[0])?.name ?? p.name} tracks={p.tracks} />
+            <Tile key={p.id} userId={p.id.split('.')[0]} name={conversations.find((c) => c.peer === p.id.split('.')[0])?.name ?? p.name} tracks={p.tracks} />
           ))}
         </div>
         <Controls muted={group.muted} cameraOff={group.cameraOff} video={group.video} onMute={toggleGroupMute} onCamera={toggleGroupCamera} onHangUp={leaveGroupCall} />
@@ -77,7 +77,7 @@ export function CallOverlay() {
       {call.video && call.remote && call.status === 'active' && <Media stream={call.remote} className="absolute inset-0 h-full w-full object-cover" />}
       {!call.video && call.remote && <Media stream={call.remote} className="hidden" />}
       <div className="relative mt-16 flex animate-rise flex-col items-center gap-3 text-center">
-        {!(call.video && call.status === 'active') && <Avatar name={name} size={96} />}
+        {!(call.video && call.status === 'active') && <Avatar name={name} size={96} userId={conv?.hidden && !hiddenUnlocked ? undefined : call.peer} />}
         <div className="text-[30px] font-semibold tracking-[-0.03em] drop-shadow">{name}</div>
         <div className="text-[16px] opacity-80 drop-shadow">{statusText ?? <Elapsed since={call.startedAt} />}</div>
         <div className="mt-1 rounded-full bg-white/10 px-3 py-1 text-[12px] font-medium backdrop-blur">End-to-end encrypted</div>
@@ -101,12 +101,12 @@ export function CallOverlay() {
   );
 }
 
-function Tile({ name, tracks, muted }: { name: string; tracks?: MediaStream | MediaStreamTrack[]; muted?: boolean }) {
+function Tile({ name, tracks, muted, userId }: { name: string; tracks?: MediaStream | MediaStreamTrack[]; muted?: boolean; userId?: string }) {
   const hasVideo = tracks && (Array.isArray(tracks) ? tracks : tracks.getTracks()).some((t) => t.kind === 'video');
   return (
     <div className="relative flex items-center justify-center overflow-hidden rounded-[24px] bg-ink-900">
       {tracks && <Media stream={tracks} muted={muted} className={hasVideo ? 'h-full w-full object-cover' : 'hidden'} />}
-      {!hasVideo && <Avatar name={name} size={72} />}
+      {!hasVideo && <Avatar name={name} size={72} userId={userId} />}
       <span className="absolute bottom-3 left-3 rounded-full bg-black/45 px-2.5 py-1 text-[12px] font-medium backdrop-blur">{name}</span>
     </div>
   );

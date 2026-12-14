@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ProfilePhoto } from './ProfilePhoto';
 import type { EmailCodePurpose } from '@connect/protocol';
 import { client, actions, errorText } from '../lib/engine';
 import { Avatar, Segmented } from './kit';
@@ -439,7 +440,7 @@ export function ProfileSetup() {
       >
         <div className="mb-8 mt-4 flex animate-rise flex-col items-center text-center">
           <div className="rounded-full p-1">
-            <Avatar name={name || '?'} size={104} />
+            <ProfilePhoto name={name} size={104} />
           </div>
           <h1 className="mt-6 text-[30px] font-bold tracking-[-0.035em]">Your profile</h1>
           <p className="mt-2 text-[16px] muted">This is how people you message will see you.</p>

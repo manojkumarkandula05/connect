@@ -45,7 +45,7 @@ export function ConversationPicker({
               disabled={busy}
               onClick={() => (multi ? setPicked((p) => (p.includes(c.peer) ? p.filter((x) => x !== c.peer) : [...p, c.peer])) : void choose([c.peer]))}
             >
-              <Avatar name={c.name} size={40} />
+              <Avatar name={c.name} size={40} userId={c.isGroup ? undefined : c.peer} />
               <span className="flex-1 truncate">{c.name}</span>
               {multi && <input type="checkbox" readOnly checked={picked.includes(c.peer)} />}
             </button>

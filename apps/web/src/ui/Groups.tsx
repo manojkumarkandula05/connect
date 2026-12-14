@@ -109,7 +109,7 @@ export function GroupInfo({ peer, onClose }: { peer: string; onClose: () => void
             <ul className="space-y-1">
               {conv.members?.map((m) => (
                 <li key={m.userId} className="flex items-center gap-2 text-sm">
-                  <Avatar name={m.displayName ?? '?'} size={28} />
+                  <Avatar name={m.displayName ?? '?'} size={28} userId={m.userId} />
                   <span className="flex-1 truncate">
                     {m.userId === me ? 'You' : (m.displayName ?? 'CONNECT user')}
                     {m.role === 'admin' && <span className="ml-1 text-xs muted">admin</span>}
@@ -172,7 +172,7 @@ export function Contacts({ onOpen }: { onOpen: () => void }) {
       <FindByPhone onFound={open} />
       <Group title={`People · ${people.length}`} footer={people.length === 0 ? 'People you chat with appear here. CONNECT never uploads your address book.' : undefined}>
         {people.map((c) => (
-          <Row key={c.peer} icon={<Avatar name={c.name} size={40} />} tint="transparent" title={<span className="font-medium">{c.name}</span>} detail={c.phone} onClick={() => open(c.peer)}>
+          <Row key={c.peer} icon={<Avatar name={c.name} size={40} userId={c.peer} />} tint="transparent" title={<span className="font-medium">{c.name}</span>} detail={c.phone} onClick={() => open(c.peer)}>
             {c.emergencyContact && <span className="rounded-full bg-[#ef4444]/10 px-2 py-0.5 text-[11px] font-semibold text-[#ef4444]">SOS</span>}
           </Row>
         ))}

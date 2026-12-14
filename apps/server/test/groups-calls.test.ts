@@ -141,7 +141,7 @@ describe('calls', () => {
 });
 
 describe('web push', () => {
-  it('wakes offline devices with a content-free push and rejects non-push-service endpoints', async () => {
+  it('wakes subscribed devices with a content-free push and rejects non-push-service endpoints', async () => {
     const sent: { endpoint: string; payload: string }[] = [];
     let gone = false;
     const ps = await startServer({
@@ -168,13 +168,9 @@ describe('web push', () => {
       await new Promise((r) => setTimeout(r, 200));
       expect(sent).toHaveLength(1);
 
-      // Online devices are not pushed; expired subscriptions are removed.
+      // Being connected (e.g. on a laptop) does not silence the subscribed device: emergencies
+      // bypass the throttle and still push. Expired subscriptions are removed.
       await online(bob.client);
-      await alice.client.send(bob.result.user.id, text(alice.client, bob.result.user.id, 'while online'));
-      await waitFor(() => bob.inbox.length === 3);
-      expect(sent).toHaveLength(1);
-      bob.client.disconnect();
-      await waitFor(async () => (await ps.ephemeral.setSize(`online:${bob.result.user.id}`)) === 0);
       gone = true;
       await alice.client.send(bob.result.user.id, { ...text(alice.client, bob.result.user.id, 'SOS'), t: 'sos' as const }, 'emergency');
       await waitFor(() => sent.length === 2);

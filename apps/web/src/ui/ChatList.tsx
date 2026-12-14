@@ -243,7 +243,7 @@ function Row({ c, active, index, onActions }: { c: Conversation; active: boolean
         onPointerLeave={() => clearTimeout(hold.current)}
         className={`-mx-2 flex w-[calc(100%+16px)] items-center gap-3.5 rounded-[18px] px-2 text-left transition duration-200 active:scale-[0.99] ${active ? 'bg-accent/10 dark:bg-accent/15' : 'hover:bg-ink-50 dark:hover:bg-white/[0.03]'}`}
       >
-        <Av name={c.name} size={48} online={!c.isGroup && online} />
+        <Av name={c.name} size={48} online={!c.isGroup && online} userId={c.isGroup ? undefined : c.peer} />
         <div className={`min-w-0 flex-1 border-b py-[14px] ${active ? 'border-transparent' : 'hairline'}`}>
           <div className="flex items-baseline justify-between gap-2">
             <span className="flex min-w-0 items-center gap-1.5">

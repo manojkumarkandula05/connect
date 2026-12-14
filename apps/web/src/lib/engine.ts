@@ -83,6 +83,8 @@ interface State {
   transfers: Record<string, { dir: 'up' | 'down'; progress: number }>;
   /** SOS live location this device is sharing right now. */
   liveSos: { until: number; startedAt: number; lastSentAt: number; count: number; error?: string } | null;
+  /** Profile photos (object URLs) by user id. */
+  avatarUrls: Record<string, string>;
   /** Object URLs for decrypted media, keyed by message id. */
   mediaUrls: Record<string, string>;
   mediaLimits: MediaLimits | null;
@@ -111,6 +113,7 @@ export const useApp = create<State>(() => ({
   identityWarnings: {},
   transfers: {},
   liveSos: null,
+  avatarUrls: {},
   mediaUrls: {},
   mediaLimits: null,
   wallpaperUrls: {},
@@ -221,7 +224,7 @@ async function upsertConversation(peer: string, patch: Partial<Conversation> | (
 }
 
 const ATTACHMENT_LABEL: Record<string, string> = { image: '📷 Photo', video: '🎬 Video', audio: '🎵 Audio', voice: '🎤 Voice message', file: '📄 File' };
-const preview = (m: LocalMessage) => {
+export const preview = (m: LocalMessage) => {
   if (m.deleted) return 'Message deleted';
   if (m.kind === 'sos') return '🆘 Emergency SOS';
   if (m.kind === 'contact') return `👤 ${m.contact?.name ?? 'Contact'}`;
@@ -475,10 +478,20 @@ function showNotification(peer: string, m: LocalMessage) {
   if (conv?.muted && m.kind !== 'sos') return;
   // Hidden chats and "secure previews" never reveal sender or content.
   const secure = !prefs.notificationPreviews || conv?.hidden;
-  new Notification(m.kind === 'sos' ? 'Emergency message' : secure ? 'CONNECT' : (conv?.name ?? 'New message'), {
-    body: m.kind === 'sos' && !conv?.hidden ? `${conv?.name ?? 'Someone'} sent an SOS` : secure ? 'New message' : m.body.slice(0, 120),
-    tag: secure ? 'connect' : peer,
-  });
+  const title = m.kind === 'sos' ? 'Emergency message' : secure ? 'CONNECT' : (conv?.name ?? 'New message');
+  const body = m.kind === 'sos' && !conv?.hidden ? `${conv?.name ?? 'Someone'} sent an SOS` : secure ? 'New message' : preview(m).slice(0, 120);
+  // Same tag as the service worker's push notification, so one replaces the other instead of doubling up.
+  const opts: NotificationOptions = { body, tag: m.kind === 'sos' ? 'connect-sos' : 'connect', icon: '/pwa-192x192.png', badge: '/pwa-64x64.png', data: { peer } };
+  // Android and installed apps only allow notifications through the service worker.
+  void (async () => {
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
+    if (reg) return reg.showNotification(title, opts);
+    try {
+      new Notification(title, opts);
+    } catch {
+      /* not allowed here */
+    }
+  })().catch(() => undefined);
 }
 
 client.on('content', (rc) => void onContent(rc).then(() => set({ lastSyncAt: Date.now() })));
@@ -628,6 +641,28 @@ export const actions = {
   async saveProfile(displayName: string, about: string, phone?: string | null) {
     const me = await client.updateProfile({ displayName, about, ...(phone !== undefined ? { phone } : {}) });
     set({ me: { ...get().me!, ...me }, needsProfile: false });
+  },
+
+  /** Sets your profile photo from a picked image (cropped to a square on this device). */
+  async setProfilePhoto(file: Blob) {
+    const blob = await squarePhoto(file);
+    const image = await new Promise<string>((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result as string);
+      fr.onerror = () => reject(new Error('Could not read the photo.'));
+      fr.readAsDataURL(blob);
+    });
+    const me = await client.api<{ avatarAt: number | null }>('/users/me/avatar', { method: 'PUT', body: { image } });
+    set({ me: { ...get().me!, ...me } });
+    await idbKV.set(`avatar:${get().me!.id}`, { at: me.avatarAt!, blob });
+    showAvatar(get().me!.id, blob);
+  },
+
+  async removeProfilePhoto() {
+    const me = await client.api<{ avatarAt: number | null }>('/users/me/avatar', { method: 'DELETE' });
+    set({ me: { ...get().me!, ...me } });
+    await idbKV.del(`avatar:${get().me!.id}`);
+    showAvatar(get().me!.id, null);
   },
 
   async updatePrivacy(privacy: Record<string, unknown>) {
@@ -1167,6 +1202,72 @@ async function uploadAndSend(id: string) {
 async function resumeUploads() {
   const pending = (await (await db()).getAll('messages')).filter((m) => m.fromMe && m.pendingAttachment && !m.attachment && m.status !== 'failed');
   for (const m of pending) void uploadAndSend(m.id);
+}
+
+// ---------------- profile photos ----------------
+//
+// Photos are cached on the device (IndexedDB) by version, and checked against the server at most
+// every 10 minutes per person, so lists of chats don't refetch them.
+
+const avatarChecks = new Map<string, number>();
+
+function showAvatar(userId: string, blob: Blob | null) {
+  const urls = { ...get().avatarUrls };
+  if (urls[userId]) URL.revokeObjectURL(urls[userId]);
+  if (blob) urls[userId] = URL.createObjectURL(blob);
+  else delete urls[userId];
+  set({ avatarUrls: urls });
+}
+
+async function refreshAvatar(userId: string, known?: number | null) {
+  const cached = await idbKV.get<{ at: number; blob: Blob }>(`avatar:${userId}`);
+  if (cached && !get().avatarUrls[userId]) showAvatar(userId, cached.blob);
+  let at = known;
+  if (at === undefined) {
+    try {
+      at = (await client.api<{ avatarAt?: number | null }>(userId === get().me?.id ? '/users/me' : `/users/${userId}`)).avatarAt ?? null;
+    } catch {
+      return;
+    }
+  }
+  if (!at) {
+    if (cached) await idbKV.del(`avatar:${userId}`);
+    if (get().avatarUrls[userId]) showAvatar(userId, null);
+    return;
+  }
+  if (cached?.at === at) return;
+  try {
+    const res = await client.fetchBinary(`/users/${userId}/avatar?v=${at}`);
+    if (!res.ok) return;
+    const blob = await res.blob();
+    await idbKV.set(`avatar:${userId}`, { at, blob });
+    showAvatar(userId, blob);
+  } catch {
+    /* offline: keep the cached photo */
+  }
+}
+
+/** Makes sure a person's photo is loaded (cheap to call from every avatar). */
+export function ensureAvatar(userId: string) {
+  const last = avatarChecks.get(userId);
+  if (last && Date.now() - last < 10 * 60_000) return;
+  avatarChecks.set(userId, Date.now());
+  void refreshAvatar(userId);
+}
+
+/** Crops the middle square of a photo to 384×384 JPEG on the device. */
+async function squarePhoto(file: Blob) {
+  const bmp = await createImageBitmap(file);
+  const side = Math.min(bmp.width, bmp.height);
+  const c = document.createElement('canvas');
+  c.width = c.height = 384;
+  c.getContext('2d')!.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 384, 384);
+  bmp.close();
+  for (const q of [0.86, 0.75, 0.6]) {
+    const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', q));
+    if (blob && blob.size <= 280 * 1024) return blob;
+  }
+  throw new Error('That photo could not be made small enough.');
 }
 
 // ---------------- SOS live location ----------------

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Injectable, Logger, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Injectable, Logger, Post, Put, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { CONFIG, type Config } from '../config';
 import { DB, type Db } from '../db/db';
@@ -75,11 +75,12 @@ export class PushService {
   }
 
   /**
-   * Wakes devices whose user has no open connection. The payload says only
-   * "new message" (or "emergency"): never the sender or content. At most one
-   * push per device per 30 seconds.
+   * Wakes the given devices. Every subscribed device gets the push, even when the user is
+   * connected elsewhere (a laptop being open must not silence the phone); the app's service
+   * worker hides it while CONNECT is on screen. The payload says only "new message"
+   * (or "emergency"): never the sender or content. At most one push per device per 30 seconds.
    */
-  async wake(deviceIds: string[], emergency = false) {
+  async wake(deviceIds: string[], emergency = false, type?: 'test') {
     if (!this.sender || !deviceIds.length) return;
     try {
       const { rows } = await this.db.query<PushSubscriptionRow & { device_id: string; user_id: string }>(
@@ -87,15 +88,17 @@ export class PushService {
         [deviceIds],
       );
       for (const r of rows) {
-        if ((await this.kv.setSize(`online:${r.user_id}`)) > 0) continue;
-        if (!emergency && (await this.kv.incr(`push:${r.device_id}`, 30)).count > 1) continue;
-        const result = await this.sender.send(r, JSON.stringify({ type: emergency ? 'emergency' : 'message' })).catch((e: Error) => {
+        if (!emergency && !type && (await this.kv.incr(`push:${r.device_id}`, 30)).count > 1) continue;
+        const result = await this.sender.send(r, JSON.stringify({ type: type ?? (emergency ? 'emergency' : 'message') })).catch((e: Error) => {
           this.log.warn(`Push failed: ${e.message}`);
-          return 'ok' as const;
+          return 'error' as const;
         });
+        if (type === 'test' && result !== 'ok') throw new ApiError(HttpStatus.BAD_GATEWAY, 'push_failed', 'The push service refused this device. Turn notifications off and on again.');
         if (result === 'gone') await this.db.query('DELETE FROM push_subscriptions WHERE device_id = $1', [r.device_id]);
       }
+      if (type === 'test' && !rows.length) throw new ApiError(HttpStatus.NOT_FOUND, 'not_subscribed', 'This device is not subscribed. Turn on “When CONNECT is closed” first.');
     } catch (e) {
+      if (e instanceof ApiError) throw e;
       this.log.error(`Push wake failed: ${(e as Error).message}`);
     }
   }
@@ -113,6 +116,17 @@ export class PushController {
   @Get('config')
   config() {
     return { publicKey: this.push.enabled ? this.cfg.VAPID_PUBLIC_KEY : null };
+  }
+
+  /** Sends a test push to this device after a few seconds, so it can be checked with the app closed. */
+  @Post('test')
+  @HttpCode(202)
+  async test(@Auth() a: AccessClaims) {
+    if (!this.push.enabled) throw new ApiError(HttpStatus.SERVICE_UNAVAILABLE, 'push_not_configured', 'Push notifications are not configured on this server.');
+    const { rows } = await this.db.query('SELECT 1 FROM push_subscriptions WHERE device_id = $1', [a.deviceId]);
+    if (!rows.length) throw new ApiError(HttpStatus.NOT_FOUND, 'not_subscribed', 'This device is not subscribed yet.');
+    setTimeout(() => void this.push.wake([a.deviceId], false, 'test').catch(() => undefined), 6000);
+    return { inSeconds: 6 };
   }
 
   @Put('subscription')

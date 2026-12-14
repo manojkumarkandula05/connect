@@ -12,6 +12,7 @@ import { Contacts } from './ui/Groups';
 import { CallOverlay } from './ui/Call';
 import { IconChat, IconSettings, IconShield, IconSos, IconUsers } from './ui/icons';
 import { Avatar } from './ui/kit';
+import { IslandNav } from './ui/IslandNav';
 
 type View = 'chats' | 'contacts' | 'sos' | 'settings';
 
@@ -161,7 +162,7 @@ export function App() {
         <div className="flex-1" />
         <ConnectionDot connection={connection} />
         <button className="mt-2 rounded-full transition active:scale-95" onClick={() => go('settings')} aria-label="Your profile">
-          <Avatar name={me?.displayName || '?'} size={42} />
+          <Avatar name={me?.displayName || '?'} size={42} userId={me?.id} />
         </button>
       </nav>
 
@@ -201,11 +202,11 @@ export function App() {
         )}
       </main>
 
-      {/* Phone: floating pill nav, active tab is a filled green bubble */}
+      {/* Phone: floating island; the active tab rises into a circle that springs between tabs */}
       {!inChat && (
-        <nav className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-6 pb-[max(env(safe-area-inset-bottom),16px)] md:hidden" aria-label="Main">
-          <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-ink-100 bg-white/95 p-1.5 shadow-[0_12px_40px_-12px_rgba(16,24,16,0.25)] backdrop-blur-xl dark:border-white/10 dark:bg-ink-900/95">
-            {nav.map(([id, label, Icon]) => navItem(id, label, Icon, true))}
+        <nav className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-4 pb-[max(env(safe-area-inset-bottom),14px)] md:hidden" aria-label="Main">
+          <div className="pointer-events-auto animate-rise">
+            <IslandNav items={nav.map(([id, label, Icon]) => ({ id, label, Icon, danger: id === 'sos' }))} active={view} onSelect={go} />
           </div>
         </nav>
       )}

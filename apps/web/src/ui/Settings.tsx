@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { disablePush, enablePush, pushState, turnOnNotifications } from '../lib/push';
+import { disablePush, enablePush, pushState, testPush, turnOnNotifications } from '../lib/push';
 import type { DeviceInfo } from '@connect/protocol';
 import { actions, client, errorText, notify, syncAppLock, useApp } from '../lib/engine';
 import { biometricAvailable, disableBiometric, enableBiometric, getLock, removePin, setLockTimeout, setPin } from '../lib/applock';
@@ -9,6 +9,7 @@ import { ACCENTS } from '../lib/engine';
 import { Avatar, Group, Page, Row, Segmented, Sheet, Switch } from './kit';
 import { IconBell, IconChat, IconCheck, IconChevron, IconClock, IconDatabase, IconDevices, IconDownload, IconEye, IconFingerprint, IconGlobe, IconImage, IconKeyboard, IconKey, IconLeaf, IconLock, IconLogout, IconMail, IconOnline, IconSparkle, IconTrash, IconUser } from './icons';
 import { WallpaperSheet } from './Wallpaper';
+import { ProfilePhoto } from './ProfilePhoto';
 import { PhoneField, phoneE164, splitPhone, useCountry } from './phone';
 import { PasswordField } from './Auth';
 import { presetById } from '../lib/wallpapers';
@@ -119,7 +120,7 @@ export function Settings() {
           setPhone(saved?.national ?? '');
           setEditing(true);
         }}>
-        <Avatar name={me?.displayName || '?'} size={64} />
+        <Avatar name={me?.displayName || '?'} size={64} userId={me?.id} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-[21px] font-semibold tracking-[-0.02em]">{me?.displayName}</div>
           <div className="truncate text-[14px] muted">{me?.email}</div>
@@ -130,7 +131,7 @@ export function Settings() {
       {editing && (
         <Sheet title="Edit profile" onClose={() => setEditing(false)}>
           <div className="mb-5 flex justify-center">
-            <Avatar name={name || '?'} size={88} />
+            <ProfilePhoto name={name} size={92} />
           </div>
           <div className="space-y-2.5">
             <input className="input" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} placeholder="Name" aria-label="Name" />
@@ -479,27 +480,50 @@ function BackupPanel() {
 
 function PushToggle() {
   const [state, setState] = useState<'unsupported' | 'inactive' | 'unconfigured' | 'on' | 'off' | null>(null);
+  const [testing, setTesting] = useState(false);
   useEffect(() => {
     void pushState().then(setState);
   }, []);
+  const row = (detail: string) => <Row icon={<IconDevices width={17} height={17} />} title="When CONNECT is closed" detail={detail} />;
   if (state === null) return null;
-  if (state === 'unsupported') return <Row icon={<IconDevices width={17} height={17} />} title="Background notifications" detail="Not supported by this browser." />;
-  if (state === 'inactive') return <Row icon={<IconDevices width={17} height={17} />} title="Background notifications" detail="Available in the installed app (not in development builds)." />;
-  if (state === 'unconfigured') return <Row icon={<IconDevices width={17} height={17} />} title="Background notifications" detail="Not configured on this server (VAPID keys). You're notified while CONNECT is open." />;
+  const ios = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
+  if (state === 'unsupported') return row(ios ? 'On iPhone: Share → Add to Home Screen, open CONNECT from there, then turn this on.' : 'This browser does not support background notifications.');
+  if (state === 'inactive') return row('Reload CONNECT once to finish installing, then turn this on.');
+  if (state === 'unconfigured') return row('Not set up on this server yet.');
+  const blocked = 'Notification' in window && Notification.permission === 'denied';
   return (
-    <Toggle
-      icon={<IconDevices width={17} height={17} />}
-      label="When CONNECT is closed"
-      hint="Pushes carry no sender or text — only a wake-up signal."
-      checked={state === 'on'}
-      onChange={async (v) => {
-        try {
-          setState(v ? await enablePush() : await disablePush());
-        } catch (e) {
-          notify(errorText(e), 'error');
-        }
-      }}
-    />
+    <>
+      <Toggle
+        icon={<IconDevices width={17} height={17} />}
+        label="When CONNECT is closed"
+        hint={blocked ? 'Blocked in your browser: allow notifications for this site in its settings, then turn this on.' : 'Pushes carry no sender or text — only a wake-up signal.'}
+        checked={state === 'on'}
+        onChange={async (v) => {
+          try {
+            setState(v ? await enablePush() : await disablePush());
+          } catch (e) {
+            notify(errorText(e), 'error');
+          }
+        }}
+      />
+      {state === 'on' && (
+        <Row
+          icon={<IconBell width={17} height={17} />}
+          title={testing ? 'Test coming in 6 seconds — close or lock now' : 'Send test notification'}
+          detail="Arrives after 6 seconds, so you can close the app first."
+          onClick={async () => {
+            try {
+              setTesting(true);
+              await testPush();
+              setTimeout(() => setTesting(false), 7000);
+            } catch (e) {
+              setTesting(false);
+              notify(errorText(e), 'error');
+            }
+          }}
+        />
+      )}
+    </>
   );
 }
 

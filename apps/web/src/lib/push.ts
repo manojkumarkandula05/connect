@@ -85,3 +85,8 @@ export async function turnOnNotifications() {
   if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications are blocked for this site in your browser settings.');
   return 'on' as const;
 }
+
+/** Asks the server to push this device in a few seconds (close or lock the app to see it arrive). */
+export async function testPush() {
+  return client.api<{ inSeconds: number }>('/push/test', { method: 'POST' });
+}

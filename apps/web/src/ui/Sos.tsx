@@ -84,7 +84,7 @@ export function Sos() {
           <div className="flex flex-wrap gap-2 p-3">
             {contacts.map((c) => (
               <span key={c.peer} className="flex items-center gap-2 rounded-full bg-black/[0.04] py-1 pl-1 pr-3 text-[14px] font-medium dark:bg-white/[0.07]">
-                <Avatar name={c.name} size={26} />
+                <Avatar name={c.name} size={26} userId={c.peer} />
                 {c.name}
               </span>
             ))}

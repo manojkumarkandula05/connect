@@ -25,7 +25,11 @@ self.addEventListener('push', (e) => {
     (async () => {
       const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       // The open app shows its own notifications.
-      if (clients.some((c) => c.visibilityState === 'visible')) return;
+      if (type !== 'test' && clients.some((c) => c.visibilityState === 'visible')) return;
+      if (type === 'test') {
+        await self.registration.showNotification('CONNECT', { body: 'Notifications are working ✓', tag: 'connect-test', icon: '/pwa-192x192.png', badge: '/pwa-64x64.png' });
+        return;
+      }
       await self.registration.showNotification(type === 'emergency' ? 'Emergency message' : 'CONNECT', {
         body: type === 'emergency' ? 'Someone sent you an SOS. Open CONNECT.' : 'You have new messages.',
         tag: type === 'emergency' ? 'connect-sos' : 'connect',

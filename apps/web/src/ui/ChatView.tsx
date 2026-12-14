@@ -1,17 +1,17 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { actions, callLabel, client, errorText, memberName, notify, useApp } from '../lib/engine';
+import { actions, callLabel, client, errorText, memberName, notify, preview, useApp } from '../lib/engine';
 import { startCall, startGroupCall } from '../lib/calls';
 import { ConversationPicker, Modal } from './Pickers';
 import { GroupInfo } from './Groups';
 import { AttachmentView, ViewOnceBadge, VoiceRecorder } from './Media';
+import { MessageFocus, ReactionPill, ReplyQuote, SwipeReplyHint, jumpToMessage, useMessageGestures, type MessageAction } from './MessageActions';
 import type { LocalMessage } from '../lib/idb';
 import { Avatar, Group, Row, Sheet, Segmented, Switch } from './kit';
 import { useChatWallpaper, WallpaperLayer, WallpaperSheet } from './Wallpaper';
-import { IconImage, IconBell, IconBellOff, IconTrash, IconUserX, IconMoreV, IconAlert, IconArchive, IconBack, IconCheck, IconChecks, IconClock, IconEye, IconLock, IconMic, IconMore, IconPaperclip, IconPhone, IconPin, IconPlus, IconSearch, IconSend, IconShield, IconTimer, IconUser, IconUsers, IconVideo, IconX } from './icons';
+import { IconImage, IconBell, IconBellOff, IconTrash, IconUserX, IconMoreV, IconAlert, IconArchive, IconBack, IconCheck, IconChecks, IconClock, IconEye, IconLock, IconMic, IconPaperclip, IconPhone, IconPin, IconPlus, IconSearch, IconSend, IconShield, IconTimer, IconUser, IconUsers, IconVideo, IconX, IconReply, IconCopy, IconForward, IconEdit, IconGlobe, IconSmilePlus } from './icons';
 
 const CATEGORIES = ['', 'Personal', 'Work', 'Family', 'Other'];
 
-const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const TIMERS: [number, string][] = [
   [0, 'Off'],
   [30, '30 seconds'],
@@ -165,7 +165,7 @@ export function ChatView({ peer }: { peer: string }) {
           <IconBack width={24} height={24} />
         </button>
         <button className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-1.5 py-1 text-left transition hover:bg-ink-50 dark:hover:bg-white/[0.03]" onClick={() => setMenu(true)} aria-label="Chat details">
-          <Avatar name={conv.name} size={42} online={!isGroup && presence[peer]?.online} />
+          <Avatar name={conv.name} size={42} online={!isGroup && presence[peer]?.online} userId={isGroup ? undefined : peer} />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[16px] font-medium tracking-[-0.01em]">{conv.name}</div>
             <div className={`truncate text-[12.5px] ${typing[peer] ? 'text-accent' : 'text-ink-400'}`}>
@@ -195,7 +195,7 @@ export function ChatView({ peer }: { peer: string }) {
       {menu && (
         <Sheet title={conv.name} onClose={() => setMenu(false)}>
           <div className="mb-5 flex flex-col items-center">
-            <Avatar name={conv.name} size={84} />
+            <Avatar name={conv.name} size={84} userId={isGroup ? undefined : peer} />
             <div className="mt-3 text-[20px] font-semibold tracking-tight">{conv.name}</div>
             <div className="text-[14px] muted">{isGroup ? `${conv.members?.length ?? 0} members` : conv.phone ?? lastSeenLabel(presence[peer])}</div>
             {!conv.left && (
@@ -326,7 +326,7 @@ export function ChatView({ peer }: { peer: string }) {
         {shown.map((m, i) => (
           <Fragment key={m.id}>
             {(i === 0 || dayKey(shown[i - 1]!.sentAt) !== dayKey(m.sentAt)) && <div className="py-3 text-center"><span className={`text-[13px] text-ink-500 dark:text-ink-400 ${wall ? 'rounded-full bg-white/85 px-3 py-1 backdrop-blur-md dark:bg-ink-900/80 dark:text-ink-200' : ''}`}>{dayLabel(m.sentAt)}</span></div>}
-          <Bubble key={m.id} m={m} onWall={!!wall} isGroup={isGroup} replied={m.replyTo ? byId.get(m.replyTo) : undefined} meId={me?.id ?? ''} onReply={() => setReplyTo(m)} onEdit={() => (setEditing(m), setText(m.body))} />
+          <Bubble key={m.id} m={m} onWall={!!wall} isGroup={isGroup} replied={m.replyTo ? byId.get(m.replyTo) : undefined} meId={me?.id ?? ''} onReply={() => (setReplyTo(m), setEditing(null), requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('textarea[placeholder="Message"]')?.focus()))} onEdit={() => (setEditing(m), setText(m.body))} />
           </Fragment>
         ))}
         {search && shown.length === 0 && <p className="text-center text-sm muted">No messages match.</p>}
@@ -344,9 +344,13 @@ export function ChatView({ peer }: { peer: string }) {
           </div>
         )}
         {(replyTo || editing) && (
-          <div className="mb-2 flex animate-pop items-center justify-between gap-3 rounded-2xl border-l-[3px] border-accent bg-ink-50 px-4 py-2.5 text-[13px] dark:bg-white/[0.05]">
-            <span className="truncate">
-              {editing ? 'Editing message' : `Replying to: ${replyTo!.body.slice(0, 80) || (replyTo!.attachment ?? replyTo!.pendingAttachment)?.name || 'attachment'}`}
+          <div className="mb-2 flex animate-pop items-center gap-3 overflow-hidden rounded-[16px] bg-ink-50 pr-3 dark:bg-white/[0.06]">
+            <span className="w-[4px] self-stretch bg-accent" />
+            <span className="min-w-0 flex-1 py-2">
+              <span className="block truncate text-[13px] font-semibold text-[color-mix(in_oklab,var(--accent)_72%,black)] dark:text-accent">
+                {editing ? 'Edit message' : replyTo!.fromMe ? 'You' : isGroup ? memberName(peer, replyTo!.from) : conv.name}
+              </span>
+              <span className="block truncate text-[13.5px] muted">{(editing ?? replyTo)!.body.slice(0, 120) || preview((editing ?? replyTo)!)}</span>
             </span>
             <button onClick={() => (setReplyTo(null), setEditing(null), editing && setText(''))} aria-label="Cancel">
               <IconX width={14} height={14} />
@@ -430,14 +434,6 @@ export function ChatView({ peer }: { peer: string }) {
         )}
       </footer>
     </div>
-  );
-}
-
-function MenuItem({ children, onClick, danger }: { children: React.ReactNode; onClick: () => void; danger?: boolean }) {
-  return (
-    <button onClick={onClick} className={`block w-full rounded-[14px] px-3 py-2.5 text-left text-[15px] transition hover:bg-ink-50 dark:hover:bg-white/[0.05] ${danger ? 'text-[#ef4444]' : ''}`}>
-      {children}
-    </button>
   );
 }
 
@@ -549,6 +545,10 @@ function SchedulePicker({ onPick, onClose }: { onPick: (t: number) => void; onCl
 function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: LocalMessage; onWall?: boolean; isGroup: boolean; replied?: LocalMessage; meId: string; onReply: () => void; onEdit: () => void }) {
   const [open, setOpen] = useState(false);
   const [forwarding, setForwarding] = useState(false);
+  const [whoReacted, setWhoReacted] = useState(false);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const peerName = useApp((st) => st.conversations.find((c) => c.peer === m.peer)?.name);
+  const { dx, handlers } = useMessageGestures({ onOpen: () => setOpen(true), onReply: m.scheduledFor || m.deleted ? undefined : onReply, disabled: m.kind === 'call' || m.kind === 'sos' });
   const mine = m.fromMe;
   const reactions = Object.entries(m.reactions ?? {});
   const remaining = m.expiresAt ? Math.max(0, Math.round((m.expiresAt - Date.now()) / 1000)) : null;
@@ -598,16 +598,42 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
     );
   }
 
+  const myReaction = m.reactions?.[meId];
+  const actionsList: MessageAction[] = [];
+  const ic = { width: 19, height: 19 };
+  if (!m.deleted) {
+    if (!m.scheduledFor) actionsList.push({ label: 'Reply', icon: <IconReply {...ic} />, onClick: onReply });
+    if (m.body) actionsList.push({ label: 'Copy', icon: <IconCopy {...ic} />, onClick: () => void navigator.clipboard.writeText(m.body).then(() => notify('Copied')) });
+    if (!m.scheduledFor && !m.viewOnce && (m.attachment || m.kind === 'text' || m.kind === 'contact')) actionsList.push({ label: 'Forward', icon: <IconForward {...ic} />, onClick: () => setForwarding(true) });
+    if (!m.scheduledFor) actionsList.push({ label: m.pinned ? 'Unpin' : 'Pin', icon: <IconPin {...ic} />, onClick: () => void actions.pinMessage(m, !m.pinned) });
+    if (mine && m.kind === 'text') actionsList.push({ label: 'Edit', icon: <IconEdit {...ic} />, onClick: onEdit });
+    if (!mine && m.body) actionsList.push({ label: 'Translate', icon: <IconGlobe {...ic} />, onClick: () => void actions.translate(m).catch((e) => notify(errorText(e), 'error')) });
+    if (m.scheduledFor) actionsList.push({ label: 'Cancel scheduled', icon: <IconClock {...ic} />, danger: true, onClick: () => void actions.cancelScheduled(m).catch((e) => notify(errorText(e), 'error')) });
+    if (mine && !m.scheduledFor) actionsList.push({ label: 'Delete for everyone', icon: <IconTrash {...ic} />, danger: true, onClick: () => void actions.deleteForEveryone(m) });
+  }
+  actionsList.push({ label: 'Delete for me', icon: <IconTrash {...ic} />, danger: true, onClick: () => void actions.deleteForMe(m) });
+
+  const repliedName = replied ? (replied.fromMe ? 'You' : isGroup ? memberName(m.peer, replied.from) : (peerName ?? 'Them')) : '';
+  const repliedText = replied ? (replied.deleted ? 'Deleted message' : replied.body.slice(0, 140) || preview(replied)) : '';
+
   return (
-    <div id={`msg-${m.id}`} className={`group flex ${mine ? 'justify-end' : 'justify-start'} ${Date.now() - m.sentAt < 4000 ? `animate-bubble ${mine ? 'origin-bottom-right' : 'origin-bottom-left'}` : ''}`}>
+    <div id={`msg-${m.id}`} className={`group -mx-2 flex rounded-xl px-2 ${mine ? 'justify-end' : 'justify-start'} ${Object.keys(m.reactions ?? {}).length ? 'mb-3.5' : ''} ${Date.now() - m.sentAt < 4000 ? `animate-bubble ${mine ? 'origin-bottom-right' : 'origin-bottom-left'}` : ''}`}>
       {forwarding && <ConversationPicker title="Forward to" multi action="Forward" filter={(c) => c.peer !== m.peer} onPick={(cs) => actions.forward(m, cs.map((c) => c.peer)).catch((e) => notify(errorText(e), 'error'))} onClose={() => setForwarding(false)} />}
+      {open && bubbleRef.current && <MessageFocus anchor={bubbleRef.current} mine={mine} myReaction={myReaction} onReact={(e) => void actions.react(m, e)} actions={actionsList} onClose={() => setOpen(false)} />}
+      {whoReacted && <ReactionsSheet m={m} meId={meId} isGroup={isGroup} peerName={peerName} onClose={() => setWhoReacted(false)} />}
       <div className="relative max-w-[80%] md:max-w-[68%]">
-        <div className={`text-[15px] leading-[1.45] ${mine ? (onWall ? 'rounded-[8px] bg-[color-mix(in_oklab,var(--accent)_24%,white)] px-3.5 py-2.5 text-ink-900 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-[color-mix(in_oklab,var(--accent)_32%,#111)] dark:text-white' : m.kind === 'attachment' || m.kind === 'contact' ? 'rounded-[14px] bg-accent/10 px-3 py-2.5 dark:bg-accent/15' : 'px-1 py-1 text-right') : onWall ? 'rounded-[8px] bg-white/95 px-3.5 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-ink-900/95' : 'rounded-[8px] bg-ink-50 px-3.5 py-3 dark:bg-white/[0.06]'}`} onDoubleClick={() => setOpen((v) => !v)}>
+        <SwipeReplyHint dx={dx} />
+        <div
+          ref={bubbleRef}
+          {...handlers}
+          style={{ transform: dx ? `translateX(${dx}px)` : undefined, transition: dx ? 'none' : 'transform 280ms var(--ease-spring)', touchAction: 'pan-y' }}
+          className={`relative text-[15px] leading-[1.45] [-webkit-touch-callout:none] [@media(pointer:coarse)]:select-none ${open ? 'opacity-0' : ''} ${mine ? (onWall ? 'rounded-[8px] bg-[color-mix(in_oklab,var(--accent)_24%,white)] px-3.5 py-2.5 text-ink-900 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-[color-mix(in_oklab,var(--accent)_32%,#111)] dark:text-white' : m.kind === 'attachment' || m.kind === 'contact' || replied ? 'rounded-[14px] bg-accent/10 px-3 py-2.5 dark:bg-accent/15' : 'px-1 py-1 text-right') : onWall ? 'rounded-[8px] bg-white/95 px-3.5 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-ink-900/95' : 'rounded-[8px] bg-ink-50 px-3.5 py-3 dark:bg-white/[0.06]'}`}
+        >
           {isGroup && !mine && m.from && <div className="mb-1 text-[12.5px] font-medium text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent">{memberName(m.peer, m.from)}</div>}
           {m.scheduledFor && <div className="mb-0.5 text-[11px] font-medium opacity-80">🕒 Scheduled for {new Date(m.scheduledFor).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</div>}
           {m.pinned && <div className="mb-0.5 text-[11px] opacity-60">📌 Pinned</div>}
           {m.forwarded && <div className="mb-0.5 text-[11px] italic opacity-60">Forwarded</div>}
-          {replied && <div className="mb-1 border-l-2 border-current pl-2 text-xs opacity-60">{replied.deleted ? 'Deleted message' : replied.body.slice(0, 100) || (replied.attachment ?? replied.pendingAttachment)?.name}</div>}
+          {replied && <ReplyQuote name={repliedName} text={repliedText} mine={mine} onJump={() => jumpToMessage(replied.id)} />}
           {m.deleted ? (
             <span className="italic opacity-60">This message was deleted</span>
           ) : (
@@ -615,7 +641,7 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
               {m.kind === 'attachment' && <AttachmentView m={m} />}
               {m.kind === 'contact' && m.contact && (
                 <div className="flex min-w-48 items-center gap-3">
-                  <Avatar name={m.contact.name} size={36} />
+                  <Avatar name={m.contact.name} size={36} userId={m.contact.userId} />
                   <div className="flex-1">
                     <div className="font-medium">{m.contact.name}</div>
                     {m.contact.phone && <div className="text-xs opacity-70">{m.contact.phone}</div>}
@@ -627,7 +653,7 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
                   )}
                 </div>
               )}
-              {m.body && <div className={`whitespace-pre-wrap break-words ${m.kind === 'attachment' ? 'mt-1.5' : ''}`}>{linkify(m.body)}</div>}
+              {m.body && <div className={`whitespace-pre-wrap break-words text-left ${m.kind === 'attachment' ? 'mt-1.5' : ''} ${mine && !onWall && m.kind === 'text' && !replied ? 'text-right' : ''}`}>{linkify(m.body)}</div>}
               {m.translation && <div className="mt-1 border-t border-current/20 pt-1 text-[13px] italic opacity-80">{m.translation} <span className="text-[10px] not-italic">· translated on this device</span></div>}
             </>
           )}
@@ -637,62 +663,53 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
             <span>{new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
             {mine && <StatusIcon m={m} />}
           </div>
+          {!m.deleted && <ReactionPill reactions={m.reactions ?? {}} meId={meId} mine={mine} onOpen={() => setWhoReacted(true)} />}
         </div>
-        {reactions.length > 0 && (
-          <div className={`-mt-1 flex gap-0.5 ${mine ? 'justify-end' : ''}`}>
-            {reactions.map(([who, e]) => (
-              <span key={who} className={`animate-pop rounded-full border border-ink-100 bg-white px-1.5 py-0.5 text-[13px] dark:border-white/10 dark:bg-ink-900 ${who === meId ? '!border-accent/60' : ''}`}>
-                {e}
-              </span>
-            ))}
-          </div>
-        )}
         {m.status === 'failed' && (
           <button className="mt-1 text-[12px] font-medium text-[#ef4444]" onClick={() => (m.pendingAttachment && !m.attachment ? actions.retryUpload(m.id) : actions.retry(m.id))}>
             Not sent{m.error ? ` (${m.error})` : ''} — retry
           </button>
         )}
-        {!m.deleted && (
-          <button className={`absolute top-1 ${mine ? '-left-7' : '-right-7'} rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!opacity-100`} onClick={() => setOpen((v) => !v)} aria-label="Message actions">
-            <IconMore width={14} height={14} />
-          </button>
-        )}
-        {open && !m.deleted && (
-          <div className={`absolute z-30 mt-1.5 w-60 origin-top animate-pop rounded-[20px] border border-ink-100 bg-white p-1.5 shadow-[0_18px_50px_-14px_rgba(16,24,16,0.28)] dark:border-white/10 dark:bg-ink-900 ${mine ? 'right-0' : 'left-0'}`} onMouseLeave={() => setOpen(false)}>
-            <div className="mb-1 flex justify-between rounded-full bg-ink-50 px-1.5 py-1 dark:bg-white/[0.05]">
-              {REACTIONS.map((r) => (
-                <button key={r} className="rounded-full p-1 text-[20px] transition hover:scale-125" onClick={() => (actions.react(m, r), setOpen(false))}>
-                  {r}
-                </button>
-              ))}
-            </div>
-            {!m.scheduledFor && <MenuItem onClick={() => (onReply(), setOpen(false))}>Reply</MenuItem>}
-            {!m.scheduledFor && !m.viewOnce && (m.attachment || m.kind === 'text' || m.kind === 'contact') && <MenuItem onClick={() => (setForwarding(true), setOpen(false))}>Forward</MenuItem>}
-            {!m.scheduledFor && <MenuItem onClick={() => (actions.pinMessage(m, !m.pinned), setOpen(false))}>{m.pinned ? 'Unpin' : 'Pin'}</MenuItem>}
-            {!mine && m.body && (
-              <MenuItem onClick={() => (actions.translate(m).catch((e) => notify(errorText(e), 'error')), setOpen(false))}>Translate (on device)</MenuItem>
-            )}
-            {m.scheduledFor && (
-              <MenuItem danger onClick={() => (actions.cancelScheduled(m).catch((e) => notify(errorText(e), 'error')), setOpen(false))}>
-                Cancel scheduled message
-              </MenuItem>
-            )}
-            {m.body && <MenuItem onClick={() => (navigator.clipboard.writeText(m.body), setOpen(false))}>Copy</MenuItem>}
-            {mine && m.kind === 'text' && (
-              <MenuItem onClick={() => (onEdit(), setOpen(false))}>Edit</MenuItem>
-            )}
-            {mine && !m.scheduledFor && (
-              <MenuItem danger onClick={() => (actions.deleteForEveryone(m), setOpen(false))}>
-                Delete for everyone
-              </MenuItem>
-            )}
-            <MenuItem danger onClick={() => (actions.deleteForMe(m), setOpen(false))}>
-              Delete for me
-            </MenuItem>
-          </div>
-        )}
+        <div className={`absolute top-0 hidden h-full items-center gap-0.5 [@media(hover:hover)]:flex ${mine ? 'right-full pr-1.5' : 'left-full pl-1.5'}`}>
+          {!m.deleted && (
+            <button className="grid h-8 w-8 place-items-center rounded-full text-ink-400 opacity-0 transition hover:bg-black/5 hover:text-ink-700 group-hover:opacity-100 dark:hover:bg-white/10 dark:hover:text-ink-100" onClick={() => setOpen(true)} aria-label="React">
+              <IconSmilePlus width={17} height={17} />
+            </button>
+          )}
+          {!m.deleted && !m.scheduledFor && (
+            <button className="grid h-8 w-8 place-items-center rounded-full text-ink-400 opacity-0 transition hover:bg-black/5 hover:text-ink-700 group-hover:opacity-100 dark:hover:bg-white/10 dark:hover:text-ink-100" onClick={onReply} aria-label="Reply">
+              <IconReply width={17} height={17} />
+            </button>
+          )}
+        </div>
       </div>
     </div>
+  );
+}
+
+/** Who reacted with what; tap your own reaction to remove it. */
+function ReactionsSheet({ m, meId, isGroup, peerName, onClose }: { m: LocalMessage; meId: string; isGroup: boolean; peerName?: string; onClose: () => void }) {
+  const entries = Object.entries(m.reactions ?? {}).sort(([a], [b]) => (a === meId ? -1 : b === meId ? 1 : 0));
+  return (
+    <Sheet title={`${entries.length} ${entries.length === 1 ? 'reaction' : 'reactions'}`} onClose={onClose}>
+      <Group>
+        {entries.map(([who, e]) => {
+          const name = who === meId ? 'You' : isGroup ? memberName(m.peer, who) : (peerName ?? 'Them');
+          return (
+            <Row
+              key={who}
+              icon={<Avatar name={name} size={36} userId={who} />}
+              tint="transparent"
+              title={<span className="font-medium">{name}</span>}
+              detail={who === meId ? 'Tap to remove' : undefined}
+              onClick={who === meId ? () => (void actions.react(m, e), onClose()) : undefined}
+            >
+              <span className="text-[24px]">{e}</span>
+            </Row>
+          );
+        })}
+      </Group>
+    </Sheet>
   );
 }
 

@@ -42,6 +42,10 @@
   @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
   --animate-bubble: bubble-in 380ms var(--ease-spring) both;
   --animate-float: float 5s ease-in-out infinite;
+  --animate-flash: flash 1.5s ease-out both;
+  @keyframes flash { 0%, 35% { background: color-mix(in oklab, var(--accent) 22%, transparent); } 100% { background: transparent; } }
+  --animate-island: island 560ms cubic-bezier(0.34, 1.56, 0.5, 1) both;
+  @keyframes island { 0% { transform: translateY(14px) scale(0.55); } 60% { transform: translateY(-3px) scale(1.06); } 100% { transform: none; } }
 }
 
 @theme inline {
