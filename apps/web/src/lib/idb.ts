@@ -1,0 +1,117 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { KV } from '@connect/signal';
+import type { Attachment, GroupMember, Wallpaper } from '@connect/protocol';
+
+export type MessageStatus = 'pending' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
+
+export interface LocalMessage {
+  id: string;
+  peer: string;
+  fromMe: boolean;
+  kind: 'text' | 'sos' | 'attachment' | 'contact' | 'call';
+  /** Sender user id (group messages from others). */
+  from?: string;
+  /** Scheduled delivery time, while the message is still waiting on the server. */
+  scheduledFor?: number;
+  pinned?: boolean;
+  contact?: { userId: string; name: string; phone?: string };
+  call?: { video: boolean; outcome: 'missed' | 'declined' | 'completed' | 'cancelled' | 'busy' | 'failed'; durationSec?: number };
+  /** Per-member receipt state for group messages. */
+  receipts?: Record<string, 'delivered' | 'read'>;
+  /** On-device translation, never sent anywhere. */
+  translation?: string;
+  body: string;
+  sentAt: number;
+  status: MessageStatus;
+  error?: string;
+  replyTo?: string;
+  forwarded?: boolean;
+  edited?: boolean;
+  deleted?: boolean;
+  reactions?: Record<string, string>;
+  /** Disappearing timer (seconds) and absolute deletion time once read/sent. */
+  expiresIn?: number;
+  expiresAt?: number;
+  location?: { lat: number; lng: number; accuracy?: number };
+  battery?: number;
+  sosAcknowledged?: boolean;
+  attachment?: Attachment;
+  /** Outgoing attachment before upload finishes: metadata without key material. */
+  pendingAttachment?: Pick<Attachment, 'name' | 'mime' | 'kind' | 'size' | 'width' | 'height' | 'durationMs' | 'waveform' | 'thumbnail'>;
+}
+
+export interface Conversation {
+  peer: string;
+  name: string;
+  phone?: string;
+  lastMessageAt: number;
+  lastPreview: string;
+  unread: number;
+  archived?: boolean;
+  hidden?: boolean;
+  pinned?: boolean;
+  draft?: string;
+  timer?: number;
+  emergencyContact?: boolean;
+  isGroup?: boolean;
+  members?: GroupMember[];
+  /** We were removed from (or left) this group. */
+  left?: boolean;
+  /** User-chosen category for filtering. */
+  category?: string;
+  /** No sound or notification on this device (SOS still alerts). */
+  muted?: boolean;
+  /** Chat wallpaper (synced to own devices). `local` = custom image not yet synced. Unset = the default from Settings. */
+  wallpaper?: Wallpaper & { local?: boolean };
+}
+
+interface Schema extends DBSchema {
+  kv: { key: string; value: unknown };
+  messages: { key: string; value: LocalMessage; indexes: { byPeer: [string, number] } };
+  conversations: { key: string; value: Conversation };
+  /** Decrypted media (and outgoing files awaiting upload), keyed by message id. */
+  blobs: { key: string; value: Blob };
+  /** Downloaded ciphertext chunks, keyed "<mediaId>:<index>", so downloads resume after restarts. */
+  chunks: { key: string; value: Uint8Array };
+}
+
+let dbp: Promise<IDBPDatabase<Schema>> | undefined;
+
+/**
+ * Local device storage. On the web this is IndexedDB (not hardware-backed;
+ * see docs/SECURITY.md). Native apps use SQLite/SQLCipher with keys in
+ * Keychain / Keystore / DPAPI behind the same interfaces.
+ */
+export function db() {
+  dbp ??= openDB<Schema>('connect', 2, {
+    upgrade(d, oldVersion) {
+      if (oldVersion < 1) {
+        d.createObjectStore('kv');
+        d.createObjectStore('messages', { keyPath: 'id' }).createIndex('byPeer', ['peer', 'sentAt']);
+        d.createObjectStore('conversations', { keyPath: 'peer' });
+      }
+      if (oldVersion < 2) {
+        d.createObjectStore('blobs');
+        d.createObjectStore('chunks');
+      }
+    },
+  });
+  return dbp;
+}
+
+export const idbKV: KV = {
+  async get<T>(key: string) {
+    return (await (await db()).get('kv', key)) as T | undefined;
+  },
+  async set(key, value) {
+    await (await db()).put('kv', value, key);
+  },
+  async del(key) {
+    await (await db()).delete('kv', key);
+  },
+};
+
+export async function wipeLocalData() {
+  const d = await db();
+  await Promise.all([d.clear('kv'), d.clear('messages'), d.clear('conversations'), d.clear('blobs'), d.clear('chunks')]);
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">CONNECT</string>
+    <string name="title_activity_main">CONNECT</string>
+    <string name="package_name">org.connect.messenger</string>
+    <string name="custom_url_scheme">org.connect.messenger</string>
+</resources>

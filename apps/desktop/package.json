@@ -1,0 +1,14 @@
+{
+  "name": "@connect/desktop",
+  "private": true,
+  "version": "0.3.0",
+  "description": "CONNECT for Windows and macOS (Tauri shell around the web client)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build:installers": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

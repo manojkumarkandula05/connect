@@ -1,0 +1,146 @@
+@import "@fontsource-variable/inter";
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * CONNECT design system.
+ * Clean white surfaces, hairline dividers, one fresh green accent (user can change it),
+ * pill-shaped controls and soft spring motion. Dark mode mirrors it on near-black.
+ */
+@theme {
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --color-ink-50: #f6f7f6;
+  --color-ink-100: #eff1ef;
+  --color-ink-200: #e4e7e4;
+  --color-ink-300: #cdd1cd;
+  --color-ink-400: #9aa09a;
+  --color-ink-500: #6f756f;
+  --color-ink-600: #4a4f4a;
+  --color-ink-700: #333733;
+  --color-ink-800: #232623;
+  --color-ink-900: #161816;
+  --color-ink-950: #0b0c0b;
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-push: push 420ms var(--ease-spring) both;
+  --animate-sheet: sheet 460ms var(--ease-spring) both;
+  --animate-fade: fade 260ms ease-out both;
+  --animate-pop: pop 320ms var(--ease-spring) both;
+  --animate-rise: rise 520ms var(--ease-spring) both;
+
+  @keyframes push { from { transform: translateX(28px); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes sheet { from { transform: translateY(100%); } to { transform: none; } }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes pop { from { transform: scale(0.94); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes rise { from { transform: translateY(14px); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes drift1 { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(8vw,6vh,0) scale(1.15); } }
+  @keyframes drift2 { 0%,100% { transform: translate3d(0,0,0) scale(1.1); } 50% { transform: translate3d(-10vw,-4vh,0) scale(0.9); } }
+  @keyframes drift3 { 0%,100% { transform: translate3d(0,0,0) scale(0.95); } 50% { transform: translate3d(4vw,-8vh,0) scale(1.12); } }
+  @keyframes sheen { from { transform: translateX(-120%) skewX(-20deg); } to { transform: translateX(220%) skewX(-20deg); } }
+  @keyframes bubble-in { from { transform: translateY(10px) scale(0.92); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes shimmer { from { background-position: -200% 0; } to { background-position: 200% 0; } }
+  @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+  --animate-bubble: bubble-in 380ms var(--ease-spring) both;
+  --animate-float: float 5s ease-in-out infinite;
+}
+
+@theme inline {
+  --color-accent: var(--accent);
+  --color-accent-2: var(--accent-2);
+}
+
+:root {
+  --accent: #4cbb4f;
+  --accent-2: #7bd477;
+  color-scheme: light;
+}
+:root.dark { color-scheme: dark; }
+
+@layer base {
+html, body, #root { height: 100%; }
+body {
+  @apply bg-white text-[15px] text-ink-950 antialiased md:bg-ink-50 dark:bg-ink-950 dark:text-ink-50 md:dark:bg-black;
+  font-feature-settings: "cv11", "ss01", "ss03";
+  letter-spacing: -0.006em;
+  overscroll-behavior: none;
+}
+* { -webkit-tap-highlight-color: transparent; }
+::selection { background: color-mix(in oklab, var(--accent) 28%, transparent); }
+:focus-visible { outline: 2px solid color-mix(in oklab, var(--accent) 70%, transparent); outline-offset: 2px; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+
+/* Quiet, thin scrollbars on desktop. */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, currentColor 18%, transparent) transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
+}
+
+@utility btn {
+  @apply inline-flex select-none items-center justify-center gap-2 rounded-full px-5 py-2.5 text-[15px] font-medium tracking-[-0.01em] transition duration-200 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100;
+}
+@utility btn-primary {
+  @apply btn bg-accent font-semibold text-ink-950 shadow-[0_6px_16px_-8px_var(--accent)] hover:brightness-[1.05];
+}
+@utility btn-tonal {
+  @apply btn bg-accent/12 text-[color-mix(in_oklab,var(--accent)_75%,black)] hover:bg-accent/18 dark:bg-accent/20 dark:text-accent-2;
+}
+@utility btn-ghost {
+  @apply btn text-ink-700 hover:bg-ink-100 dark:text-ink-300 dark:hover:bg-white/[0.07];
+}
+@utility btn-outline {
+  @apply btn border border-ink-200 bg-white text-ink-800 hover:bg-ink-50 dark:border-white/10 dark:bg-transparent dark:text-ink-100 dark:hover:bg-white/[0.05];
+}
+@utility btn-danger {
+  @apply btn bg-[#ef4444] text-white hover:brightness-105;
+}
+@utility icon-btn {
+  @apply inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-800 transition duration-200 hover:bg-ink-100 active:scale-90 disabled:opacity-40 dark:text-ink-100 dark:hover:bg-white/[0.07];
+}
+/* Outlined round button, as in the header "more" button. */
+@utility ring-btn {
+  @apply inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-ink-200 bg-white text-ink-800 transition duration-200 hover:bg-ink-50 active:scale-90 dark:border-white/10 dark:bg-transparent dark:text-ink-100 dark:hover:bg-white/[0.06];
+}
+@utility input {
+  @apply w-full rounded-2xl border border-ink-200 bg-white px-4 py-3 text-[15px] outline-none transition duration-200 placeholder:text-ink-400 focus:border-accent focus:shadow-[0_0_0_4px_color-mix(in_oklab,var(--accent)_14%,transparent)] dark:border-white/10 dark:bg-white/[0.04];
+}
+@utility card {
+  @apply rounded-[20px] border border-ink-100 bg-white shadow-[0_1px_2px_rgba(16,24,16,0.03)] dark:border-white/[0.06] dark:bg-ink-900;
+}
+@utility glass {
+  @apply bg-white/92 backdrop-blur-xl dark:bg-ink-950/90;
+}
+@utility panel {
+  @apply border border-ink-100 bg-white shadow-[0_1px_3px_rgba(16,24,16,0.04)] dark:border-white/[0.06] dark:bg-ink-950;
+}
+/* Kept for compatibility: plain, flat icon tile. */
+@utility tile {
+  @apply text-white;
+}
+@utility text-gradient {
+  color: var(--accent);
+}
+/* Chips like the reference: outlined pill, selected = soft grey fill. */
+@utility chip {
+  @apply inline-flex shrink-0 items-center gap-1.5 rounded-full border border-ink-200 px-4 py-[7px] text-[13.5px] text-ink-700 transition duration-200 hover:bg-ink-50 active:scale-95 dark:border-white/10 dark:text-ink-300 dark:hover:bg-white/[0.05];
+}
+@utility chip-on {
+  @apply border-transparent bg-ink-100 font-medium text-ink-950 hover:bg-ink-100 dark:bg-white/[0.1] dark:text-white;
+}
+@utility label {
+  @apply px-1 text-[12.5px] font-medium text-ink-400;
+}
+@utility muted {
+  @apply text-ink-500 dark:text-ink-400;
+}
+@utility hairline {
+  @apply border-ink-100 dark:border-white/[0.07];
+}
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}
+@utility safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 0px);
+}

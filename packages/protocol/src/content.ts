@@ -1,0 +1,155 @@
+import { z } from 'zod';
+
+export const ATTACHMENT_KINDS = ['image', 'video', 'audio', 'voice', 'file'] as const;
+export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+/**
+ * Everything needed to fetch and decrypt an attachment. Lives only inside the
+ * Signal ciphertext: the server stores the encrypted chunks but never the key.
+ */
+export const AttachmentSchema = z.object({
+  mediaId: z.string().uuid(),
+  /** libsodium secretstream key (base64). */
+  key: z.string().max(64),
+  /** libsodium secretstream header (base64). */
+  header: z.string().max(64),
+  /** SHA-256 of the plaintext (hex), verified after decryption. */
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  size: z.number().int().nonnegative(),
+  chunkSize: z.number().int().positive(),
+  chunkCount: z.number().int().positive(),
+  mime: z.string().max(128),
+  name: z.string().max(255),
+  kind: z.enum(ATTACHMENT_KINDS),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+  /** Voice notes: 0–255 amplitude bars for the waveform. */
+  waveform: z.array(z.number().int().min(0).max(255)).max(128).optional(),
+  /** Tiny preview (data URL, <= 12 KB) shown before download. */
+  thumbnail: z.string().max(16_384).optional(),
+  /** Speech-to-text transcript produced on the sender's device (optional). */
+  transcript: z.string().max(10_000).optional(),
+});
+
+export const WallpaperSchema = z.object({
+  preset: z.string().max(32).optional(),
+  custom: AttachmentSchema.optional(),
+  /** 0 to 0.8: darkens the wallpaper for readability. */
+  dim: z.number().min(0).max(0.8).optional(),
+});
+export type Wallpaper = z.infer<typeof WallpaperSchema>;
+
+export type Attachment = z.infer<typeof AttachmentSchema>;
+
+/**
+ * Plaintext content that lives INSIDE the Signal ciphertext. The server never
+ * sees any of this. Everything users perceive as "message features" (replies,
+ * edits, reactions, disappearing timers, contact cards) is encoded here.
+ */
+export const ContentSchema = z.discriminatedUnion('t', [
+  z.object({
+    t: z.literal('text'),
+    id: z.string().uuid(),
+    conversationWith: z.string().uuid(),
+    /** Set for group messages; conversationWith then equals groupId. */
+    groupId: z.string().uuid().optional(),
+    /** Set when the sender scheduled this message. */
+    scheduledFor: z.number().optional(),
+    body: z.string().max(64 * 1024),
+    sentAt: z.number(),
+    replyTo: z.string().uuid().optional(),
+    forwarded: z.boolean().optional(),
+    /** Seconds until deletion after being read; 0/undefined = off. */
+    expiresIn: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    t: z.literal('attachment'),
+    id: z.string().uuid(),
+    conversationWith: z.string().uuid(),
+    groupId: z.string().uuid().optional(),
+    scheduledFor: z.number().optional(),
+    attachment: AttachmentSchema,
+    caption: z.string().max(4096).optional(),
+    sentAt: z.number(),
+    replyTo: z.string().uuid().optional(),
+    forwarded: z.boolean().optional(),
+    expiresIn: z.number().int().nonnegative().optional(),
+  }),
+  z.object({ t: z.literal('edit'), id: z.string().uuid(), target: z.string().uuid(), body: z.string().max(64 * 1024), sentAt: z.number() }),
+  z.object({ t: z.literal('delete'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number() }),
+  z.object({ t: z.literal('reaction'), id: z.string().uuid(), target: z.string().uuid(), emoji: z.string().max(16), remove: z.boolean().optional(), sentAt: z.number() }),
+  z.object({ t: z.literal('timer'), id: z.string().uuid(), conversationWith: z.string().uuid(), groupId: z.string().uuid().optional(), expiresIn: z.number().int().nonnegative(), sentAt: z.number() }),
+  z.object({
+    t: z.literal('sos'),
+    id: z.string().uuid(),
+    conversationWith: z.string().uuid(),
+    body: z.string().max(1000),
+    location: z.object({ lat: z.number(), lng: z.number(), accuracy: z.number().optional() }).optional(),
+    battery: z.number().min(0).max(1).optional(),
+    sentAt: z.number(),
+  }),
+  z.object({
+    t: z.literal('contact'),
+    id: z.string().uuid(),
+    conversationWith: z.string().uuid(),
+    groupId: z.string().uuid().optional(),
+    contact: z.object({ userId: z.string().uuid(), name: z.string().max(64), phone: z.string().max(32).optional() }),
+    sentAt: z.number(),
+  }),
+  /** Pins/unpins a message for everyone in the conversation. */
+  z.object({ t: z.literal('pin'), id: z.string().uuid(), target: z.string().uuid(), pinned: z.boolean(), sentAt: z.number() }),
+  /** Withdraws a scheduled message that may already have reached a device. */
+  z.object({ t: z.literal('unschedule'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number() }),
+  /**
+   * 1:1 WebRTC call signalling. SDP and ICE travel inside Signal ciphertext, so
+   * the DTLS fingerprints are authenticated end to end and the server never sees them.
+   */
+  z.object({
+    t: z.literal('call'),
+    id: z.string().uuid(),
+    conversationWith: z.string().uuid(),
+    callId: z.string().uuid(),
+    action: z.enum(['offer', 'answer', 'ice', 'hangup', 'reject', 'busy', 'renegotiate']),
+    video: z.boolean().optional(),
+    sdp: z.string().max(64_000).optional(),
+    candidate: z.unknown().optional(),
+    sentAt: z.number(),
+  }),
+  /** Group call invitation carrying the room's shared E2EE media key. */
+  z.object({
+    t: z.literal('groupcall'),
+    id: z.string().uuid(),
+    conversationWith: z.string().uuid(),
+    groupId: z.string().uuid(),
+    callId: z.string().uuid(),
+    action: z.enum(['start', 'end']),
+    key: z.string().max(128).optional(),
+    video: z.boolean().optional(),
+    sentAt: z.number(),
+  }),
+  z.object({ t: z.literal('sos_ack'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number() }),
+  /** Sent only to the sender's own other devices: keeps state in sync (drafts, archive, hidden, read). */
+  z.object({
+    t: z.literal('sync'),
+    id: z.string().uuid(),
+    sentAt: z.number(),
+    sent: z.object({ to: z.string().uuid(), content: z.unknown() }).optional(),
+    conversation: z
+      .object({
+        with: z.string().uuid(),
+        archived: z.boolean().optional(),
+        hidden: z.boolean().optional(),
+        pinned: z.boolean().optional(),
+        draft: z.string().max(64 * 1024).optional(),
+        category: z.string().max(32).optional(),
+        /** Per-chat wallpaper: a built-in preset id, or an encrypted image uploaded like any attachment. null resets to the default. */
+        wallpaper: WallpaperSchema.nullable().optional(),
+      })
+      .optional(),
+    read: z.object({ with: z.string().uuid(), upTo: z.number() }).optional(),
+    /** Device-independent preferences (theme, notification and media settings). */
+    prefs: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  }),
+]);
+export type Content = z.infer<typeof ContentSchema>;

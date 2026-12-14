@@ -1,0 +1,25 @@
+node_modules
+dist
+dist-mobile
+.data
+*.log
+.env
+coverage
+backups
+apps/server/.env
+release
+
+# Native build outputs and machine-specific files
+apps/desktop/src-tauri/target
+apps/mobile/android/app/build
+apps/mobile/android/.gradle
+apps/mobile/android/local.properties
+*.keystore
+*.jks
+
+# Secrets: never commit
+.env.*
+!.env.example
+!**/.env.example
+!infra/.env.production.example
+render-secrets.txt

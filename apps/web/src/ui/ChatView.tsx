@@ -1,0 +1,625 @@
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { actions, callLabel, client, errorText, memberName, notify, useApp } from '../lib/engine';
+import { startCall, startGroupCall } from '../lib/calls';
+import { ConversationPicker, Modal } from './Pickers';
+import { GroupInfo } from './Groups';
+import { AttachmentView, VoiceRecorder } from './Media';
+import type { LocalMessage } from '../lib/idb';
+import { Avatar, Group, Row, Sheet, Segmented } from './kit';
+import { useChatWallpaper, WallpaperLayer, WallpaperSheet } from './Wallpaper';
+import { IconImage, IconBell, IconBellOff, IconTrash, IconUserX, IconMoreV, IconAlert, IconArchive, IconBack, IconCheck, IconChecks, IconClock, IconEye, IconLock, IconMic, IconMore, IconPaperclip, IconPhone, IconPin, IconPlus, IconSearch, IconSend, IconShield, IconTimer, IconUser, IconUsers, IconVideo, IconX } from './icons';
+
+const CATEGORIES = ['', 'Personal', 'Work', 'Family', 'Other'];
+
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const TIMERS: [number, string][] = [
+  [0, 'Off'],
+  [30, '30 seconds'],
+  [300, '5 minutes'],
+  [3600, '1 hour'],
+  [86400, '1 day'],
+  [604800, '1 week'],
+];
+
+function dayKey(ts: number) {
+  return new Date(ts).toDateString();
+}
+function dayLabel(ts: number) {
+  const d = new Date(ts);
+  const today = new Date();
+  const y = new Date();
+  y.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return 'Today';
+  if (d.toDateString() === y.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+function lastSeenLabel(p?: { online: boolean; lastSeen: number | null }) {
+  if (!p) return '';
+  if (p.online) return 'online';
+  if (!p.lastSeen) return '';
+  return `last seen ${new Date(p.lastSeen).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`;
+}
+
+export function ChatView({ peer }: { peer: string }) {
+  const { messages, conversations, typing, presence, me, identityWarnings } = useApp();
+  const conv = conversations.find((c) => c.peer === peer);
+  const [text, setText] = useState(conv?.draft ?? '');
+  const [replyTo, setReplyTo] = useState<LocalMessage | null>(null);
+  const [editing, setEditing] = useState<LocalMessage | null>(null);
+  const [menu, setMenu] = useState(false);
+  const [wallpaperOpen, setWallpaperOpen] = useState(false);
+  const wall = useChatWallpaper(peer);
+  const [search, setSearch] = useState('');
+  const [showSearch, setShowSearch] = useState(false);
+  const endRef = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [recording, setRecording] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [scheduleAt, setScheduleAt] = useState<number | null>(null);
+  const [scheduling, setScheduling] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [info, setInfo] = useState(false);
+  const isGroup = !!conv?.isGroup;
+  const pinned = messages.filter((m) => m.pinned && !m.deleted).at(-1);
+
+  async function call(video: boolean) {
+    try {
+      if (isGroup) await startGroupCall(peer, video);
+      else await startCall(peer, video);
+    } catch (e) {
+      notify(errorText(e), 'error');
+    }
+  }
+
+  async function sendFiles(files: Iterable<File>) {
+    const caption = text.trim();
+    let first = true;
+    for (const f of files) {
+      try {
+        await actions.sendFile(peer, f, first ? caption : '');
+        if (first && caption) setText('');
+        first = false;
+      } catch (e) {
+        notify(`${f.name}: ${errorText(e)}`, 'error');
+      }
+    }
+  }
+  const typingSent = useRef(0);
+
+  useEffect(() => {
+    setText(useApp.getState().conversations.find((c) => c.peer === peer)?.draft ?? '');
+    setReplyTo(null);
+    setEditing(null);
+    setScheduleAt(null);
+  }, [peer]);
+  useEffect(() => {
+    // Braces matter: newer browsers return a Promise from scrollIntoView, which React would treat as a cleanup.
+    void endRef.current?.scrollIntoView({ block: 'end' });
+  }, [messages.length]);
+  useEffect(() => {
+    // Draft persistence (debounced).
+    const t = setTimeout(() => {
+      if ((conv?.draft ?? '') !== text && !editing) void actions.saveDraft(peer, text);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [text, peer, conv?.draft, editing]);
+
+  const byId = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
+  const q = search.toLowerCase();
+  const shown = search ? messages.filter((m) => m.body.toLowerCase().includes(q) || (m.attachment ?? m.pendingAttachment)?.name.toLowerCase().includes(q) || m.attachment?.transcript?.toLowerCase().includes(q)) : messages;
+
+  async function submit() {
+    const body = text.trim();
+    if (!body) return;
+    if (editing) {
+      await actions.edit(editing, body);
+      setEditing(null);
+    } else {
+      await actions.sendText(peer, body, { ...(replyTo ? { replyTo: replyTo.id } : {}), ...(scheduleAt ? { scheduleAt } : {}) });
+      setReplyTo(null);
+      if (scheduleAt) notify(`Scheduled for ${new Date(scheduleAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`);
+      setScheduleAt(null);
+    }
+    setText('');
+    client.sendTyping(peer, false, isGroup ? peer : undefined);
+  }
+
+  function onType(v: string) {
+    setText(v);
+    if (Date.now() - typingSent.current > 3000 && v) {
+      typingSent.current = Date.now();
+      client.sendTyping(peer, true, isGroup ? peer : undefined);
+    }
+  }
+
+  if (!conv) return null;
+  return (
+    <div
+      className="relative flex h-full flex-col"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) (e.preventDefault(), setDragging(true));
+      }}
+      onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        void sendFiles(e.dataTransfer.files);
+      }}
+    >
+      {wall && <WallpaperLayer wp={wall} />}
+      {dragging && (
+        <div className="pointer-events-none absolute inset-3 z-30 flex animate-fade items-center justify-center rounded-[24px] border-2 border-dashed border-accent/60 bg-accent/10 text-[15px] font-semibold text-accent backdrop-blur-md">
+          Drop to send — files are encrypted on this device first
+        </div>
+      )}
+      <header className="absolute inset-x-0 top-0 z-20 flex items-center gap-1 border-b border-ink-100 bg-white/95 px-2 pb-2 pt-[max(env(safe-area-inset-top),10px)] backdrop-blur-xl dark:border-white/[0.06] dark:bg-ink-950/95 md:px-3">
+        <button className="icon-btn md:hidden" onClick={() => actions.openChat(null)} aria-label="Back">
+          <IconBack width={24} height={24} />
+        </button>
+        <button className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-1.5 py-1 text-left transition hover:bg-ink-50 dark:hover:bg-white/[0.03]" onClick={() => setMenu(true)} aria-label="Chat details">
+          <Avatar name={conv.name} size={42} online={!isGroup && presence[peer]?.online} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[16px] font-medium tracking-[-0.01em]">{conv.name}</div>
+            <div className={`truncate text-[12.5px] ${typing[peer] ? 'text-accent' : 'text-ink-400'}`}>
+              {typing[peer] ? 'Typing…' : isGroup ? (conv.left ? 'You left this group' : `${conv.members?.length ?? 0} members`) : presence[peer]?.online ? 'Online' : lastSeenLabel(presence[peer]) || 'Tap for info'}
+            </div>
+          </div>
+          {conv.timer ? (
+            <span className="flex items-center gap-1 rounded-full bg-ink-50 px-2 py-0.5 text-[11px] font-medium text-ink-600 dark:bg-white/10 dark:text-ink-300" title="Disappearing messages on">
+              <IconTimer width={12} height={12} /> {TIMERS.find(([s]) => s === conv.timer)?.[1] ?? `${conv.timer}s`}
+            </span>
+          ) : null}
+        </button>
+        {!conv.left && (
+          <>
+            <button className="icon-btn" onClick={() => call(false)} aria-label="Voice call" title={isGroup ? 'Group voice call' : 'Voice call'}>
+              <IconPhone width={20} height={20} />
+            </button>
+            <button className="icon-btn" onClick={() => call(true)} aria-label="Video call" title={isGroup ? 'Group video call' : 'Video call'}>
+              <IconVideo width={22} height={22} />
+            </button>
+          </>
+        )}
+        <button className="icon-btn" onClick={() => setMenu(true)} aria-label="Chat options">
+          <IconMoreV width={22} height={22} />
+        </button>
+      </header>
+      {menu && (
+        <Sheet title={conv.name} onClose={() => setMenu(false)}>
+          <div className="mb-5 flex flex-col items-center">
+            <Avatar name={conv.name} size={84} />
+            <div className="mt-3 text-[20px] font-semibold tracking-tight">{conv.name}</div>
+            <div className="text-[14px] muted">{isGroup ? `${conv.members?.length ?? 0} members` : conv.phone ?? lastSeenLabel(presence[peer])}</div>
+            {!conv.left && (
+              <div className="mt-4 grid w-full grid-cols-3 gap-2">
+                {[
+                  ['Audio', <IconPhone key="a" width={20} height={20} />, () => (setMenu(false), call(false))],
+                  ['Video', <IconVideo key="v" width={21} height={21} />, () => (setMenu(false), call(true))],
+                  ['Search', <IconSearch key="s" width={20} height={20} />, () => (setShowSearch(true), setMenu(false))],
+                ].map(([label, icon, fn]) => (
+                  <button key={label as string} onClick={fn as () => void} className="flex flex-col items-center gap-1.5 rounded-[18px] border border-ink-100 py-3 text-[12.5px] text-ink-700 transition hover:bg-ink-50 active:scale-95 dark:border-white/10 dark:text-ink-200 dark:hover:bg-white/[0.04]">
+                    {icon as React.ReactNode}
+                    {label as string}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <Group>
+            <Row icon={<IconImage width={17} height={17} />} title="Wallpaper" detail="Presets or your own photo · syncs to your devices" chevron onClick={() => (setWallpaperOpen(true), setMenu(false))} />
+            {isGroup && <Row icon={<IconUsers width={17} height={17} />} tint="#0a84ff" title="Group info & members" onClick={() => (setInfo(true), setMenu(false))} />}
+            {!conv.left && <Row icon={<IconUser width={17} height={17} />} tint="#34c759" title="Share a contact" onClick={() => (setSharing(true), setMenu(false))} />}
+            <Row icon={conv.muted ? <IconBell width={17} height={17} /> : <IconBellOff width={17} height={17} />} title={conv.muted ? 'Unmute' : 'Mute'} detail={conv.muted ? undefined : 'No sounds or notifications on this device'} onClick={() => actions.setMuted(peer, !conv.muted)} />
+            <Row icon={<IconPin width={17} height={17} />} tint="#ff9f0a" title={conv.pinned ? 'Unpin chat' : 'Pin chat'} onClick={() => (actions.setFlags(peer, { pinned: !conv.pinned }), setMenu(false))} />
+            <Row icon={<IconArchive width={17} height={17} />} tint="#8e8e93" title={conv.archived ? 'Unarchive' : 'Archive'} onClick={() => (actions.setFlags(peer, { archived: !conv.archived }), actions.openChat(null))} />
+            <Row icon={<IconEye width={17} height={17} />} tint="#5e5ce6" title={conv.hidden ? 'Unhide chat' : 'Hide chat'} detail={conv.hidden ? undefined : 'Moves it behind your app PIN'} onClick={() => (actions.setFlags(peer, { hidden: !conv.hidden }), actions.openChat(null))} />
+            {!isGroup && <Row icon={<IconShield width={17} height={17} />} tint="#ef4444" title={conv.emergencyContact ? 'Remove emergency contact' : 'Make emergency contact'} onClick={() => actions.setFlags(peer, { emergencyContact: !conv.emergencyContact })} />}
+          </Group>
+          <Group title="Disappearing messages">
+            <div className="p-3">
+              <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
+                {TIMERS.map(([sec, label]) => (
+                  <button key={sec} onClick={() => actions.setTimer(peer, sec)} className={`shrink-0 rounded-full px-3 py-1.5 text-[13px] font-semibold transition ${(conv.timer ?? 0) === sec ? 'bg-accent text-white' : 'bg-black/[0.05] dark:bg-white/[0.08]'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </Group>
+          <Group title="Folder">
+            <div className="p-3">
+              <Segmented label="Folder" value={conv.category ?? ''} options={CATEGORIES.map((c) => [c, c || 'None'] as const)} onChange={(c) => actions.setCategory(peer, c)} />
+            </div>
+          </Group>
+          <Group>
+            <Row danger icon={<IconTrash width={17} height={17} />} title="Delete chat" detail="From this device only" onClick={() => confirm(`Delete this chat with ${conv.name} from this device? This can't be undone.`) && (setMenu(false), void actions.deleteChat(peer))} />
+          </Group>
+          {!isGroup && (
+            <Group>
+              <Row
+                danger
+                icon={<IconUserX width={17} height={17} />}
+                title="Block"
+                detail="They won't be told."
+                onClick={async () => {
+                  if (confirm('Block this person? They will not be told.')) {
+                    await client.api(`/users/me/blocks/${peer}`, { method: 'PUT' });
+                    useApp.setState({ notice: { kind: 'info', text: 'Blocked.' } });
+                  }
+                  setMenu(false);
+                }}
+              />
+            </Group>
+          )}
+        </Sheet>
+      )}
+
+      <div className="pointer-events-none absolute inset-x-0 top-[calc(max(env(safe-area-inset-top),8px)+58px)] z-10 flex flex-col items-center gap-2 px-3 pt-2 [&>*]:pointer-events-auto">
+      {identityWarnings[peer] && (
+        <div className="w-full max-w-xl animate-pop rounded-2xl border border-amber-400/40 bg-amber-50/95 px-4 py-2.5 text-[13px] text-amber-900 shadow-lg backdrop-blur dark:bg-amber-950/90 dark:text-amber-100">
+          {conv.name}'s security code changed. This happens when they reinstall or add a device. Verify it with them if you were not expecting this.
+        </div>
+      )}
+      {pinned && (
+        <button className="glass flex w-full max-w-xl animate-pop items-center gap-2.5 rounded-2xl border hairline px-4 py-2.5 text-left text-[13px] shadow-[0_8px_24px_-12px_rgba(0,0,0,0.25)]" onClick={() => document.getElementById(`msg-${pinned.id}`)?.scrollIntoView({ block: 'center' })}>
+          <IconPin width={15} height={15} className="shrink-0 text-accent" />
+          <span className="truncate">
+            <span className="font-semibold">Pinned · </span>
+            {pinned.body || (pinned.attachment ?? pinned.pendingAttachment)?.name || pinned.contact?.name || 'message'}
+          </span>
+        </button>
+      )}
+      {wallpaperOpen && <WallpaperSheet peer={peer} onClose={() => setWallpaperOpen(false)} />}
+      {info && <GroupInfo peer={peer} onClose={() => setInfo(false)} />}
+      {sharing && (
+        <ConversationPicker
+          title="Share a contact"
+          filter={(c) => !c.isGroup && c.peer !== peer}
+          onPick={async ([c]) => c && (await actions.shareContact(peer, { userId: c.peer, name: c.name, phone: c.phone }))}
+          onClose={() => setSharing(false)}
+        />
+      )}
+      {scheduling && (
+        <SchedulePicker
+          onPick={(t) => {
+            setScheduleAt(t);
+            setScheduling(false);
+          }}
+          onClose={() => setScheduling(false)}
+        />
+      )}
+      {showSearch && (
+        <div className="glass flex w-full max-w-xl animate-pop items-center gap-2 rounded-2xl border hairline p-1.5 shadow-lg">
+          <input className="input !rounded-xl !py-2" autoFocus placeholder="Search messages" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <button className="icon-btn" onClick={() => (setShowSearch(false), setSearch(''))} aria-label="Close search">
+            <IconX />
+          </button>
+        </div>
+      )}
+      </div>
+
+      <div className={`relative flex-1 space-y-2 overflow-y-auto px-4 ${wall ? '' : 'bg-white dark:bg-ink-950'} pb-4 pt-[calc(max(env(safe-area-inset-top),10px)+74px)] md:px-7`} style={{ paddingTop: pinned || showSearch || identityWarnings[peer] ? 'calc(max(env(safe-area-inset-top),8px) + 128px)' : undefined }}>
+        <p className={`mx-auto mb-4 mt-1 flex max-w-xs items-center justify-center gap-1.5 px-3 py-1 text-center text-[12px] leading-snug ${wall ? 'w-fit rounded-2xl bg-white/85 py-1.5 text-ink-500 backdrop-blur-md dark:bg-ink-900/80 dark:text-ink-300' : 'text-ink-400'}`}>
+          <IconLock width={12} height={12} className="shrink-0" />{isGroup ? 'Messages and calls are end-to-end encrypted. Only members of this group can read them.' : `Messages are end-to-end encrypted. Only you and ${conv.name} can read them.`}</p>
+        {shown.map((m, i) => (
+          <Fragment key={m.id}>
+            {(i === 0 || dayKey(shown[i - 1]!.sentAt) !== dayKey(m.sentAt)) && <div className="py-3 text-center"><span className={`text-[13px] text-ink-500 dark:text-ink-400 ${wall ? 'rounded-full bg-white/85 px-3 py-1 backdrop-blur-md dark:bg-ink-900/80 dark:text-ink-200' : ''}`}>{dayLabel(m.sentAt)}</span></div>}
+          <Bubble key={m.id} m={m} onWall={!!wall} isGroup={isGroup} replied={m.replyTo ? byId.get(m.replyTo) : undefined} meId={me?.id ?? ''} onReply={() => setReplyTo(m)} onEdit={() => (setEditing(m), setText(m.body))} />
+          </Fragment>
+        ))}
+        {search && shown.length === 0 && <p className="text-center text-sm muted">No messages match.</p>}
+        <div ref={endRef} />
+      </div>
+
+      <footer className={`relative px-3 ${wall ? '' : 'bg-white dark:bg-ink-950'} pb-[max(env(safe-area-inset-bottom),12px)] pt-2 md:px-6 md:pb-5`}>
+        {conv.left && <p className="py-2 text-center text-sm muted">You can't send messages to this group because you're no longer a member.</p>}
+        {scheduleAt && !editing && (
+          <div className="mb-2 flex animate-pop items-center justify-between rounded-2xl bg-accent/10 px-4 py-2.5 text-[13px] font-medium text-ink-800 dark:text-ink-100">
+            <span className="flex items-center gap-2"><IconClock width={14} height={14} /> Sends {new Date(scheduleAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>
+            <button onClick={() => setScheduleAt(null)} aria-label="Cancel scheduling">
+              <IconX width={14} height={14} />
+            </button>
+          </div>
+        )}
+        {(replyTo || editing) && (
+          <div className="mb-2 flex animate-pop items-center justify-between gap-3 rounded-2xl border-l-[3px] border-accent bg-ink-50 px-4 py-2.5 text-[13px] dark:bg-white/[0.05]">
+            <span className="truncate">
+              {editing ? 'Editing message' : `Replying to: ${replyTo!.body.slice(0, 80) || (replyTo!.attachment ?? replyTo!.pendingAttachment)?.name || 'attachment'}`}
+            </span>
+            <button onClick={() => (setReplyTo(null), setEditing(null), editing && setText(''))} aria-label="Cancel">
+              <IconX width={14} height={14} />
+            </button>
+          </div>
+        )}
+        {conv.left ? null : recording ? (
+          <VoiceRecorder
+            onCancel={() => setRecording(false)}
+            onSend={async (blob, meta) => {
+              setRecording(false);
+              const ext = meta.mime.includes('ogg') ? 'ogg' : meta.mime.includes('mp4') ? 'm4a' : 'webm';
+              try {
+                await actions.sendFile(peer, {
+                  blob,
+                  meta: { kind: 'voice', mime: meta.mime, name: `voice-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${ext}`, size: blob.size, durationMs: meta.durationMs, waveform: meta.waveform },
+                });
+              } catch (e) {
+                notify(errorText(e), 'error');
+              }
+            }}
+          />
+        ) : (
+        <form
+          className="flex items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files) void sendFiles(Array.from(e.target.files));
+              e.target.value = '';
+            }}
+          />
+          <div className="flex min-h-[52px] flex-1 items-end gap-1 rounded-full border border-ink-200 bg-white py-1 pl-1.5 pr-1 transition duration-300 focus-within:border-accent focus-within:shadow-[0_0_0_4px_color-mix(in_oklab,var(--accent)_12%,transparent)] dark:border-white/10 dark:bg-white/[0.04]">
+            <button type="button" className="icon-btn !h-11 !w-11 !text-ink-600 transition-transform hover:rotate-90 dark:!text-ink-300" onClick={() => fileInput.current?.click()} aria-label="Attach files" title="Attach (encrypted)" disabled={!!editing}>
+              <IconPlus width={22} height={22} />
+            </button>
+            <textarea
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files);
+                if (files.length) {
+                  e.preventDefault();
+                  void sendFiles(files);
+                }
+              }}
+              rows={1}
+              className="field-sizing-content max-h-40 min-h-11 w-full resize-none bg-transparent px-1 py-[11px] text-[15.5px] leading-[1.4] caret-accent outline-none placeholder:text-ink-400"
+              placeholder="Message"
+              value={text}
+              onChange={(e) => onType(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void submit();
+                }
+              }}
+            />
+            {!editing && !text.trim() && (
+              <button type="button" className={`icon-btn !h-11 !w-11 ${scheduleAt ? '!text-accent' : '!text-ink-400'}`} onClick={() => setScheduling(true)} aria-label="Schedule message" title="Schedule message">
+                <IconClock width={20} height={20} />
+              </button>
+            )}
+            {text.trim() || editing ? (
+              <button className="flex h-11 w-11 shrink-0 animate-pop items-center justify-center rounded-full bg-accent text-white shadow-[0_6px_14px_-6px_var(--accent)] transition hover:brightness-105 active:scale-90 disabled:opacity-40" disabled={!text.trim()} aria-label="Send">
+                <IconSend width={19} height={19} className="-ml-0.5 mt-0.5" />
+              </button>
+            ) : (
+              <button type="button" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-[0_6px_14px_-6px_var(--accent)] transition active:scale-90" onClick={() => setRecording(true)} aria-label="Record voice message" title="Record voice message">
+                <IconMic width={20} height={20} />
+              </button>
+            )}
+          </div>
+        </form>
+        )}
+      </footer>
+    </div>
+  );
+}
+
+function MenuItem({ children, onClick, danger }: { children: React.ReactNode; onClick: () => void; danger?: boolean }) {
+  return (
+    <button onClick={onClick} className={`block w-full rounded-[14px] px-3 py-2.5 text-left text-[15px] transition hover:bg-ink-50 dark:hover:bg-white/[0.05] ${danger ? 'text-[#ef4444]' : ''}`}>
+      {children}
+    </button>
+  );
+}
+
+function StatusIcon({ m }: { m: LocalMessage }) {
+  if (m.status === 'failed') return <IconAlert width={13} height={13} className="text-red-500" />;
+  if (m.status === 'pending' || m.status === 'sending') return <IconClock width={13} height={13} />;
+  if (m.status === 'sent') return <IconCheck width={13} height={13} />;
+  return <IconChecks width={14} height={14} className={m.status === 'read' ? 'text-accent opacity-100' : ''} />;
+}
+
+function SchedulePicker({ onPick, onClose }: { onPick: (t: number) => void; onClose: () => void }) {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const local = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const [value, setValue] = useState(local(new Date(Date.now() + 3600_000)));
+  const t = new Date(value).getTime();
+  const valid = t > Date.now() + 30_000 && t < Date.now() + 365 * 86_400_000;
+  const tomorrow9 = new Date();
+  tomorrow9.setDate(tomorrow9.getDate() + 1);
+  tomorrow9.setHours(9, 0, 0, 0);
+  return (
+    <Modal title="Schedule message" onClose={onClose}>
+      <div className="space-y-3">
+        <div className="flex flex-wrap gap-2">
+          <button className="btn-ghost" onClick={() => onPick(Date.now() + 3600_000)}>
+            In 1 hour
+          </button>
+          <button className="btn-ghost" onClick={() => onPick(tomorrow9.getTime())}>
+            Tomorrow 9:00
+          </button>
+        </div>
+        <input className="input" type="datetime-local" value={value} min={local(new Date())} onChange={(e) => setValue(e.target.value)} aria-label="Delivery time" />
+        <p className="text-xs muted">The encrypted message waits on the server and is delivered at this time, even if this device is off. You can cancel it until then.</p>
+        <button className="btn-primary w-full" disabled={!valid} onClick={() => onPick(t)}>
+          Set time
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: LocalMessage; onWall?: boolean; isGroup: boolean; replied?: LocalMessage; meId: string; onReply: () => void; onEdit: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [forwarding, setForwarding] = useState(false);
+  const mine = m.fromMe;
+  const reactions = Object.entries(m.reactions ?? {});
+  const remaining = m.expiresAt ? Math.max(0, Math.round((m.expiresAt - Date.now()) / 1000)) : null;
+
+  if (m.kind === 'call') {
+    return (
+      <div className="flex justify-center">
+        <span className={`my-1 rounded-full px-3.5 py-1.5 text-[12px] ${onWall ? 'bg-white/85 backdrop-blur-md dark:bg-ink-900/80' : 'bg-ink-50 dark:bg-white/[0.05]'} ${m.call?.outcome === 'missed' && !mine ? 'text-red-600' : 'muted'}`}>
+          {m.call?.video ? '📹' : '📞'} {callLabel(m)} · {new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+        </span>
+      </div>
+    );
+  }
+
+  if (m.kind === 'sos') {
+    return (
+      <div className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
+        <div className="max-w-[80%] rounded-2xl border-2 border-red-500 bg-red-50 px-4 py-3 text-sm text-red-950 dark:bg-red-950/40 dark:text-red-100">
+          <div className="mb-1 font-semibold">🆘 Emergency SOS</div>
+          <div className="whitespace-pre-wrap">{m.body}</div>
+          {m.location && (
+            <div className="mt-2 text-xs">
+              Location: {m.location.lat.toFixed(5)}, {m.location.lng.toFixed(5)}
+              {m.location.accuracy ? ` (±${Math.round(m.location.accuracy)} m)` : ''} ·{' '}
+              <a className="underline" href={`https://www.openstreetmap.org/?mlat=${m.location.lat}&mlon=${m.location.lng}#map=16/${m.location.lat}/${m.location.lng}`} target="_blank" rel="noreferrer noopener">
+                open map
+              </a>
+            </div>
+          )}
+          {m.battery !== undefined && <div className="text-xs">Battery: {Math.round(m.battery * 100)}%</div>}
+          <div className="mt-2 flex items-center justify-between gap-3 text-xs">
+            <span>{mine ? (m.sosAcknowledged ? '✔ Acknowledged by recipient' : m.status === 'failed' ? 'Failed to send' : m.status === 'delivered' || m.status === 'read' ? 'Delivered — awaiting acknowledgement' : m.status === 'sent' ? 'Sent — not yet delivered' : 'Sending…') : m.sosAcknowledged ? 'You acknowledged this' : ''}</span>
+            {!mine && !m.sosAcknowledged && (
+              <button className="btn-danger !px-3 !py-1.5 !text-xs" onClick={() => actions.acknowledgeSos(m)}>
+                Acknowledge
+              </button>
+            )}
+            {mine && m.status === 'failed' && (
+              <button className="underline" onClick={() => actions.retry(m.id)}>
+                Retry
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div id={`msg-${m.id}`} className={`group flex ${mine ? 'justify-end' : 'justify-start'} ${Date.now() - m.sentAt < 4000 ? `animate-bubble ${mine ? 'origin-bottom-right' : 'origin-bottom-left'}` : ''}`}>
+      {forwarding && <ConversationPicker title="Forward to" multi action="Forward" filter={(c) => c.peer !== m.peer} onPick={(cs) => actions.forward(m, cs.map((c) => c.peer)).catch((e) => notify(errorText(e), 'error'))} onClose={() => setForwarding(false)} />}
+      <div className="relative max-w-[80%] md:max-w-[68%]">
+        <div className={`text-[15px] leading-[1.45] ${mine ? (onWall ? 'rounded-[8px] bg-[color-mix(in_oklab,var(--accent)_24%,white)] px-3.5 py-2.5 text-ink-900 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-[color-mix(in_oklab,var(--accent)_32%,#111)] dark:text-white' : m.kind === 'attachment' || m.kind === 'contact' ? 'rounded-[14px] bg-accent/10 px-3 py-2.5 dark:bg-accent/15' : 'px-1 py-1 text-right') : onWall ? 'rounded-[8px] bg-white/95 px-3.5 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-ink-900/95' : 'rounded-[8px] bg-ink-50 px-3.5 py-3 dark:bg-white/[0.06]'}`} onDoubleClick={() => setOpen((v) => !v)}>
+          {isGroup && !mine && m.from && <div className="mb-1 text-[12.5px] font-medium text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent">{memberName(m.peer, m.from)}</div>}
+          {m.scheduledFor && <div className="mb-0.5 text-[11px] font-medium opacity-80">🕒 Scheduled for {new Date(m.scheduledFor).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</div>}
+          {m.pinned && <div className="mb-0.5 text-[11px] opacity-60">📌 Pinned</div>}
+          {m.forwarded && <div className="mb-0.5 text-[11px] italic opacity-60">Forwarded</div>}
+          {replied && <div className="mb-1 border-l-2 border-current pl-2 text-xs opacity-60">{replied.deleted ? 'Deleted message' : replied.body.slice(0, 100) || (replied.attachment ?? replied.pendingAttachment)?.name}</div>}
+          {m.deleted ? (
+            <span className="italic opacity-60">This message was deleted</span>
+          ) : (
+            <>
+              {m.kind === 'attachment' && <AttachmentView m={m} />}
+              {m.kind === 'contact' && m.contact && (
+                <div className="flex min-w-48 items-center gap-3">
+                  <Avatar name={m.contact.name} size={36} />
+                  <div className="flex-1">
+                    <div className="font-medium">{m.contact.name}</div>
+                    {m.contact.phone && <div className="text-xs opacity-70">{m.contact.phone}</div>}
+                  </div>
+                  {m.contact.userId !== meId && (
+                    <button className="rounded-lg border border-current px-2 py-1 text-xs" onClick={() => actions.openContact(m.contact!.userId, m.contact!.name)}>
+                      Message
+                    </button>
+                  )}
+                </div>
+              )}
+              {m.body && <div className={`whitespace-pre-wrap break-words ${m.kind === 'attachment' ? 'mt-1.5' : ''}`}>{linkify(m.body)}</div>}
+              {m.translation && <div className="mt-1 border-t border-current/20 pt-1 text-[13px] italic opacity-80">{m.translation} <span className="text-[10px] not-italic">· translated on this device</span></div>}
+            </>
+          )}
+          <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] opacity-60">
+            {remaining !== null && <span title="Disappears">⏱ {remaining > 3600 ? `${Math.round(remaining / 3600)}h` : remaining > 60 ? `${Math.round(remaining / 60)}m` : `${remaining}s`}</span>}
+            {m.edited && !m.deleted && <span>edited</span>}
+            <span>{new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+            {mine && <StatusIcon m={m} />}
+          </div>
+        </div>
+        {reactions.length > 0 && (
+          <div className={`-mt-1 flex gap-0.5 ${mine ? 'justify-end' : ''}`}>
+            {reactions.map(([who, e]) => (
+              <span key={who} className={`animate-pop rounded-full border border-ink-100 bg-white px-1.5 py-0.5 text-[13px] dark:border-white/10 dark:bg-ink-900 ${who === meId ? '!border-accent/60' : ''}`}>
+                {e}
+              </span>
+            ))}
+          </div>
+        )}
+        {m.status === 'failed' && (
+          <button className="mt-1 text-[12px] font-medium text-[#ef4444]" onClick={() => (m.pendingAttachment && !m.attachment ? actions.retryUpload(m.id) : actions.retry(m.id))}>
+            Not sent{m.error ? ` (${m.error})` : ''} — retry
+          </button>
+        )}
+        {!m.deleted && (
+          <button className={`absolute top-1 ${mine ? '-left-7' : '-right-7'} rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!opacity-100`} onClick={() => setOpen((v) => !v)} aria-label="Message actions">
+            <IconMore width={14} height={14} />
+          </button>
+        )}
+        {open && !m.deleted && (
+          <div className={`absolute z-30 mt-1.5 w-60 origin-top animate-pop rounded-[20px] border border-ink-100 bg-white p-1.5 shadow-[0_18px_50px_-14px_rgba(16,24,16,0.28)] dark:border-white/10 dark:bg-ink-900 ${mine ? 'right-0' : 'left-0'}`} onMouseLeave={() => setOpen(false)}>
+            <div className="mb-1 flex justify-between rounded-full bg-ink-50 px-1.5 py-1 dark:bg-white/[0.05]">
+              {REACTIONS.map((r) => (
+                <button key={r} className="rounded-full p-1 text-[20px] transition hover:scale-125" onClick={() => (actions.react(m, r), setOpen(false))}>
+                  {r}
+                </button>
+              ))}
+            </div>
+            {!m.scheduledFor && <MenuItem onClick={() => (onReply(), setOpen(false))}>Reply</MenuItem>}
+            {!m.scheduledFor && (m.attachment || m.kind === 'text' || m.kind === 'contact') && <MenuItem onClick={() => (setForwarding(true), setOpen(false))}>Forward</MenuItem>}
+            {!m.scheduledFor && <MenuItem onClick={() => (actions.pinMessage(m, !m.pinned), setOpen(false))}>{m.pinned ? 'Unpin' : 'Pin'}</MenuItem>}
+            {!mine && m.body && (
+              <MenuItem onClick={() => (actions.translate(m).catch((e) => notify(errorText(e), 'error')), setOpen(false))}>Translate (on device)</MenuItem>
+            )}
+            {m.scheduledFor && (
+              <MenuItem danger onClick={() => (actions.cancelScheduled(m).catch((e) => notify(errorText(e), 'error')), setOpen(false))}>
+                Cancel scheduled message
+              </MenuItem>
+            )}
+            {m.body && <MenuItem onClick={() => (navigator.clipboard.writeText(m.body), setOpen(false))}>Copy</MenuItem>}
+            {mine && m.kind === 'text' && (
+              <MenuItem onClick={() => (onEdit(), setOpen(false))}>Edit</MenuItem>
+            )}
+            {mine && !m.scheduledFor && (
+              <MenuItem danger onClick={() => (actions.deleteForEveryone(m), setOpen(false))}>
+                Delete for everyone
+              </MenuItem>
+            )}
+            <MenuItem danger onClick={() => (actions.deleteForMe(m), setOpen(false))}>
+              Delete for me
+            </MenuItem>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Turns URLs into links. Link previews are deliberately not fetched: doing so
+ * from the server would reveal the URL to it, and browsers block fetching
+ * arbitrary pages client-side. Links open with noopener/noreferrer.
+ */
+function linkify(text: string) {
+  const parts = text.split(/(https?:\/\/[^\s<]+[^\s<.,;:!?)"'\]])/g);
+  return parts.map((p, i) =>
+    i % 2 ? (
+      <a key={i} href={p} target="_blank" rel="noopener noreferrer nofollow" className="underline break-all">
+        {p}
+      </a>
+    ) : (
+      p
+    ),
+  );
+}

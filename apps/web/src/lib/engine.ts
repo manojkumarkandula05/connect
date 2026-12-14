@@ -1,0 +1,1152 @@
+import { create } from 'zustand';
+import { ApiRequestError, BackupError, ConnectClient, MediaError, decryptBackup, downloadMedia, encryptBackup, uploadMedia, type ConnectionState, type OutboxItem, type ReceivedContent, type SendOptions } from '@connect/client';
+import type { Attachment, AuthResult, Platform, Content, EmailCodePurpose, GroupInfo, MediaLimits, Wallpaper } from '@connect/protocol';
+import { handleCallSignal } from './calls';
+import { prepareFile, type PreparedFile } from './media';
+import { db, idbKV, wipeLocalData, type Conversation, type LocalMessage, type MessageStatus } from './idb';
+import { getLock } from './applock';
+
+const API_BASE = import.meta.env.VITE_API_URL || window.location.origin;
+export const client = new ConnectClient(API_BASE, idbKV, { transports: ['websocket', 'polling'] });
+
+export interface Prefs {
+  theme: 'system' | 'light' | 'dark';
+  notifications: boolean;
+  /** When false, notifications never include sender name or text. */
+  notificationPreviews: boolean;
+  shareBattery: boolean;
+  dataSaver: boolean;
+  sosTemplate: string;
+  /** Re-encode large photos before sending. */
+  compressImages: boolean;
+  /** Auto-download images and voice notes up to this size (MB); never with data saver on. */
+  autoDownloadMB: number;
+  /** Short tone for incoming messages while CONNECT is open. */
+  sounds: boolean;
+  /** Language for on-device translation (BCP 47). */
+  translateTo: string;
+  /** Accent colour id from ACCENTS. */
+  accent: string;
+  /** Default chat wallpaper: a preset id from WALLPAPERS, or '' for none. */
+  wallpaper: string;
+}
+
+/** Curated accent colours: [id, label, primary, secondary for gradients]. */
+export const ACCENTS = [
+  ['leaf', 'Leaf', '#4cbb4f', '#7bd477'],
+  ['iris', 'Iris', '#5e5ce6', '#8e7cff'],
+  ['ocean', 'Ocean', '#0a84ff', '#40c8e0'],
+  ['jade', 'Jade', '#10a37f', '#34c759'],
+  ['sunset', 'Sunset', '#ff6a3d', '#ff9f0a'],
+  ['rose', 'Rose', '#e5457a', '#ff7aa8'],
+  ['graphite', 'Graphite', '#3a3a3c', '#636366'],
+] as const;
+
+/** Preferences that follow the user to their other devices (via encrypted sync messages). */
+const SYNCED_PREFS = ['theme', 'accent', 'wallpaper', 'notificationPreviews', 'compressImages', 'autoDownloadMB', 'sounds', 'translateTo', 'dataSaver'] as const;
+const DEFAULT_PREFS: Prefs = {
+  theme: 'system',
+  notifications: true,
+  notificationPreviews: false,
+  shareBattery: false,
+  dataSaver: false,
+  sosTemplate: 'SOS — I need help. This is an emergency.',
+  compressImages: true,
+  autoDownloadMB: 5,
+  sounds: true,
+  translateTo: navigator.language?.split('-')[0] || 'en',
+  accent: 'leaf',
+  wallpaper: '',
+};
+
+type Presence = { online: boolean; lastSeen: number | null };
+
+interface State {
+  ready: boolean;
+  signedIn: boolean;
+  needsProfile: boolean;
+  me: { id: string; email?: string; phone?: string; displayName: string | null; about: string | null; privacy: Record<string, unknown> } | null;
+  conversations: Conversation[];
+  messages: LocalMessage[];
+  activePeer: string | null;
+  connection: ConnectionState;
+  typing: Record<string, boolean>;
+  presence: Record<string, Presence>;
+  locked: boolean;
+  hiddenUnlocked: boolean;
+  outbox: OutboxItem[];
+  lastSyncAt: number | null;
+  prefs: Prefs;
+  notice: { kind: 'info' | 'error'; text: string } | null;
+  identityWarnings: Record<string, boolean>;
+  /** Upload/download progress (0–1) keyed by message id. */
+  transfers: Record<string, { dir: 'up' | 'down'; progress: number }>;
+  /** Object URLs for decrypted media, keyed by message id. */
+  mediaUrls: Record<string, string>;
+  mediaLimits: MediaLimits | null;
+  /** Object URLs for custom chat wallpapers, keyed by peer. */
+  wallpaperUrls: Record<string, string>;
+  dark: boolean;
+}
+
+export const useApp = create<State>(() => ({
+  ready: false,
+  signedIn: false,
+  needsProfile: false,
+  me: null,
+  conversations: [],
+  messages: [],
+  activePeer: null,
+  connection: 'offline',
+  typing: {},
+  presence: {},
+  locked: false,
+  hiddenUnlocked: false,
+  outbox: [],
+  lastSyncAt: null,
+  prefs: DEFAULT_PREFS,
+  notice: null,
+  identityWarnings: {},
+  transfers: {},
+  mediaUrls: {},
+  mediaLimits: null,
+  wallpaperUrls: {},
+  dark: false,
+}));
+
+const set = useApp.setState;
+const get = useApp.getState;
+
+export function notify(text: string, kind: 'info' | 'error' = 'info') {
+  set({ notice: { kind, text } });
+  setTimeout(() => get().notice?.text === text && set({ notice: null }), 5000);
+}
+
+export function errorText(e: unknown) {
+  if (e instanceof ApiRequestError) return e.message;
+  if (e instanceof Error) return e.message;
+  return 'Something went wrong.';
+}
+
+// ---------------- persistence helpers ----------------
+
+async function loadConversations() {
+  const all = await (await db()).getAll('conversations');
+  set({ conversations: all.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastMessageAt - a.lastMessageAt) });
+}
+
+async function loadMessages(peer: string) {
+  const d = await db();
+  const msgs = await d.getAllFromIndex('messages', 'byPeer', IDBKeyRange.bound([peer, 0], [peer, Number.MAX_SAFE_INTEGER]));
+  const urls = { ...get().mediaUrls };
+  for (const m of msgs) {
+    if ((m.attachment || m.pendingAttachment) && !urls[m.id]) {
+      const blob = await d.get('blobs', m.id);
+      if (blob) urls[m.id] = URL.createObjectURL(blob);
+    }
+  }
+  if (get().activePeer === peer) set({ messages: msgs, mediaUrls: urls });
+}
+
+async function putMessage(m: LocalMessage) {
+  await (await db()).put('messages', m);
+  if (get().activePeer === m.peer) {
+    const list = get().messages.filter((x) => x.id !== m.id);
+    list.push(m);
+    list.sort((a, b) => a.sentAt - b.sentAt);
+    set({ messages: list });
+  }
+}
+
+async function removeMessage(m: LocalMessage) {
+  await dropMedia(m);
+  await (await db()).delete('messages', m.id);
+  set({ messages: get().messages.filter((x) => x.id !== m.id) });
+}
+
+async function ensureGroup(groupId: string) {
+  const c = get().conversations.find((x) => x.peer === groupId);
+  if (c?.isGroup) return;
+  try {
+    const g = await client.api<GroupInfo>(`/groups/${groupId}`);
+    await upsertConversation(groupId, { name: g.name, isGroup: true, members: g.members });
+  } catch {
+    /* not a member any more */
+  }
+}
+
+/** Saves a call record into the conversation's history. */
+export async function recordCall(peer: string, fromMe: boolean, call: NonNullable<LocalMessage['call']>, at = Date.now()) {
+  const m: LocalMessage = { id: client.newId(), peer, fromMe, kind: 'call', body: '', sentAt: at, status: fromMe ? 'sent' : 'read', call };
+  await putMessage(m);
+  await upsertConversation(peer, (c) => ({ lastMessageAt: Math.max(c.lastMessageAt, at), lastPreview: preview(m), unread: !fromMe && call.outcome === 'missed' ? c.unread + 1 : c.unread }));
+}
+
+export function memberName(peer: string, userId?: string) {
+  if (!userId) return '';
+  if (userId === get().me?.id) return 'You';
+  const conv = get().conversations.find((c) => c.peer === peer);
+  return conv?.members?.find((m) => m.userId === userId)?.displayName ?? get().conversations.find((c) => c.peer === userId)?.name ?? 'Member';
+}
+
+async function getMessage(id: string) {
+  return (await db()).get('messages', id);
+}
+
+async function upsertConversation(peer: string, patch: Partial<Conversation> | ((c: Conversation) => Partial<Conversation>)) {
+  const d = await db();
+  let c = await d.get('conversations', peer);
+  if (!c) {
+    let name = 'Unknown';
+    try {
+      const u = await client.api<{ displayName: string | null }>(`/users/${peer}`);
+      name = u.displayName ?? 'CONNECT user';
+    } catch {
+      try {
+        const g = await client.api<GroupInfo>(`/groups/${peer}`);
+        c = { peer, name: g.name, isGroup: true, members: g.members, lastMessageAt: 0, lastPreview: '', unread: 0 };
+      } catch {
+        /* keep placeholder */
+      }
+    }
+    c ??= { peer, name, lastMessageAt: 0, lastPreview: '', unread: 0 };
+  }
+  const next = { ...c, ...(typeof patch === 'function' ? patch(c) : patch) };
+  await d.put('conversations', next);
+  await loadConversations();
+  return next;
+}
+
+const ATTACHMENT_LABEL: Record<string, string> = { image: '📷 Photo', video: '🎬 Video', audio: '🎵 Audio', voice: '🎤 Voice message', file: '📄 File' };
+const preview = (m: LocalMessage) => {
+  if (m.deleted) return 'Message deleted';
+  if (m.kind === 'sos') return '🆘 Emergency SOS';
+  if (m.kind === 'contact') return `👤 ${m.contact?.name ?? 'Contact'}`;
+  if (m.kind === 'call') return `${m.call?.video ? '📹' : '📞'} ${callLabel(m)}`;
+  if (m.scheduledFor) return `🕒 Scheduled: ${m.body.slice(0, 60)}`;
+  const a = m.attachment ?? m.pendingAttachment;
+  if (a) return m.body ? `${ATTACHMENT_LABEL[a.kind]} · ${m.body.slice(0, 60)}` : a.kind === 'file' ? `📄 ${a.name}` : ATTACHMENT_LABEL[a.kind]!;
+  return m.body.slice(0, 80);
+};
+
+export function callLabel(m: LocalMessage) {
+  const kind = m.call?.video ? 'video call' : 'voice call';
+  switch (m.call?.outcome) {
+    case 'completed':
+      return `${m.fromMe ? 'Outgoing' : 'Incoming'} ${kind} · ${formatSec(m.call.durationSec ?? 0)}`;
+    case 'missed':
+      return m.fromMe ? `No answer · ${kind}` : `Missed ${kind}`;
+    case 'declined':
+      return `Declined ${kind}`;
+    case 'busy':
+      return `Busy · ${kind}`;
+    case 'failed':
+      return `${kind[0]!.toUpperCase()}${kind.slice(1)} failed`;
+    default:
+      return `Cancelled ${kind}`;
+  }
+}
+const formatSec = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+/** Sends content to a 1:1 conversation or to every member of a group. */
+async function sendTo(peer: string, content: Content, opts: SendOptions = {}) {
+  const conv = get().conversations.find((c) => c.peer === peer);
+  if (conv?.isGroup) {
+    if (conv.left) throw new Error('You are no longer a member of this group.');
+    const withGroup = ['text', 'attachment', 'contact', 'timer', 'groupcall'].includes(content.t) ? { ...content, groupId: peer } : content;
+    return client.sendToGroup(peer, withGroup as Content, opts);
+  }
+  return client.send(peer, content, opts);
+}
+
+/** Who wrote a message: the group member, or the 1:1 peer. */
+const authorOf = (m: LocalMessage) => (m.fromMe ? get().me?.id : (m.from ?? m.peer));
+
+function playTone() {
+  if (!get().prefs.sounds) return;
+  try {
+    const ctx = new AudioContext();
+    const g = ctx.createGain();
+    g.gain.value = 0.06;
+    g.connect(ctx.destination);
+    [880, 1320].forEach((f, i) => {
+      const o = ctx.createOscillator();
+      o.frequency.value = f;
+      o.connect(g);
+      o.start(ctx.currentTime + i * 0.12);
+      o.stop(ctx.currentTime + i * 0.12 + 0.1);
+    });
+    setTimeout(() => void ctx.close(), 600);
+  } catch {
+    /* audio unavailable */
+  }
+}
+
+function setTransfer(id: string, t: { dir: 'up' | 'down'; progress: number } | null) {
+  const transfers = { ...get().transfers };
+  if (t) transfers[id] = t;
+  else delete transfers[id];
+  set({ transfers });
+}
+
+async function attachBlob(messageId: string, blob: Blob) {
+  await (await db()).put('blobs', blob, messageId);
+  const old = get().mediaUrls[messageId];
+  if (old) URL.revokeObjectURL(old);
+  set({ mediaUrls: { ...get().mediaUrls, [messageId]: URL.createObjectURL(blob) } });
+}
+
+async function dropMedia(m: LocalMessage) {
+  const d = await db();
+  await d.delete('blobs', m.id);
+  if (m.attachment) for (let i = 0; i < m.attachment.chunkCount; i++) await d.delete('chunks', `${m.attachment.mediaId}:${i}`);
+  const url = get().mediaUrls[m.id];
+  if (url) {
+    URL.revokeObjectURL(url);
+    const mediaUrls = { ...get().mediaUrls };
+    delete mediaUrls[m.id];
+    set({ mediaUrls });
+  }
+}
+
+function shouldAutoDownload(a: Attachment) {
+  const { prefs } = get();
+  return !prefs.dataSaver && (a.kind === 'image' || a.kind === 'voice') && a.size <= prefs.autoDownloadMB * 1024 * 1024;
+}
+
+// ---------------- incoming ----------------
+
+const STATUS_RANK: Record<MessageStatus, number> = { failed: 0, pending: 1, sending: 2, sent: 3, delivered: 4, read: 5 };
+
+async function onContent(rc: ReceivedContent) {
+  const c = rc.content;
+  const me = get().me?.id;
+  switch (c.t) {
+    case 'text':
+    case 'sos':
+    case 'attachment':
+    case 'contact': {
+      if (await getMessage(c.id)) {
+        // The scheduled copy on our own device: it has now been released to the recipient.
+        return;
+      }
+      if (rc.groupId) await ensureGroup(rc.groupId);
+      const visible = get().activePeer === rc.peerUserId && document.visibilityState === 'visible';
+      const m: LocalMessage = {
+        id: c.id,
+        peer: rc.peerUserId,
+        fromMe: rc.fromMe,
+        kind: c.t,
+        from: rc.groupId && !rc.fromMe ? rc.fromUserId : undefined,
+        body: c.t === 'attachment' ? (c.caption ?? '') : c.t === 'contact' ? '' : c.body,
+        sentAt: c.sentAt,
+        status: rc.fromMe ? 'sent' : visible ? 'read' : 'delivered',
+        ...(c.t === 'sos' ? { location: c.location, battery: c.battery } : c.t === 'contact' ? { contact: c.contact } : { replyTo: c.replyTo, forwarded: c.forwarded, expiresIn: c.expiresIn }),
+        ...(c.t === 'attachment' ? { attachment: c.attachment } : {}),
+        // A scheduled message seen on the sender's own other device, before release.
+        ...('scheduledFor' in c && c.scheduledFor && rc.fromMe && c.scheduledFor > Date.now() ? { scheduledFor: c.scheduledFor } : {}),
+      };
+      if (m.expiresIn && (rc.fromMe || visible)) m.expiresAt = Date.now() + m.expiresIn * 1000;
+      await putMessage(m);
+      await upsertConversation(rc.peerUserId, (conv) => ({
+        lastMessageAt: Math.max(conv.lastMessageAt, m.sentAt),
+        lastPreview: preview(m),
+        unread: rc.fromMe || visible ? conv.unread : conv.unread + 1,
+        archived: c.t === 'sos' ? false : conv.archived,
+      }));
+      if (m.attachment && shouldAutoDownload(m.attachment)) void actions.download(m.id);
+      if (!rc.fromMe) {
+        if (visible) void client.sendReceipt(rc.fromUserId, [m.id], 'read');
+        else if (c.t === 'sos' || !get().conversations.find((x) => x.peer === rc.peerUserId)?.muted) playTone();
+        showNotification(rc.peerUserId, m);
+      }
+      return;
+    }
+    case 'edit':
+    case 'delete': {
+      const target = await getMessage(c.target);
+      // Only the original author may edit or delete.
+      if (!target || target.fromMe !== rc.fromMe || (!rc.fromMe && authorOf(target) !== rc.fromUserId)) return;
+      if (c.t === 'delete') await dropMedia(target);
+      await putMessage(c.t === 'edit' ? { ...target, body: c.body, edited: true } : { ...target, body: '', deleted: true, reactions: {}, attachment: undefined });
+      return;
+    }
+    case 'reaction': {
+      const target = await getMessage(c.target);
+      if (!target) return;
+      const reactions = { ...target.reactions };
+      const who = rc.fromUserId;
+      if (c.remove) delete reactions[who];
+      else reactions[who] = c.emoji;
+      await putMessage({ ...target, reactions });
+      return;
+    }
+    case 'timer':
+      await upsertConversation(rc.peerUserId, { timer: c.expiresIn });
+      return;
+    case 'pin': {
+      const target = await getMessage(c.target);
+      // Anyone in the conversation may pin; the target must belong to the conversation the pin came from.
+      if (target && (rc.fromMe || target.peer === rc.fromUserId || get().conversations.find((x) => x.peer === target.peer)?.members?.some((mm) => mm.userId === rc.fromUserId))) {
+        await putMessage({ ...target, pinned: c.pinned });
+      }
+      return;
+    }
+    case 'unschedule': {
+      if (rc.fromUserId !== me) return;
+      const target = await getMessage(c.target);
+      if (target) await removeMessage(target);
+      return;
+    }
+    case 'call':
+    case 'groupcall':
+      handleCallSignal(rc);
+      return;
+    case 'sos_ack': {
+      const target = await getMessage(c.target);
+      if (target) await putMessage({ ...target, sosAcknowledged: true });
+      return;
+    }
+    case 'sync': {
+      if (rc.fromUserId !== me) return; // sync is only accepted from our own devices
+      if (c.conversation) {
+        const { with: peer, wallpaper, ...flags } = c.conversation;
+        if (Object.keys(flags).length) await upsertConversation(peer, flags);
+        if (wallpaper !== undefined) await receiveWallpaper(peer, wallpaper);
+      }
+      if (c.prefs) {
+        const patch: Record<string, unknown> = {};
+        for (const k of SYNCED_PREFS) if (k in c.prefs) patch[k] = c.prefs[k];
+        await actions.setPrefs(patch as Partial<Prefs>, false);
+      }
+      if (c.read) await upsertConversation(c.read.with, { unread: 0 });
+      return;
+    }
+  }
+}
+
+function showNotification(peer: string, m: LocalMessage) {
+  const { prefs, conversations } = get();
+  if (!prefs.notifications || document.visibilityState === 'visible' || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const conv = conversations.find((c) => c.peer === peer);
+  if (conv?.muted && m.kind !== 'sos') return;
+  // Hidden chats and "secure previews" never reveal sender or content.
+  const secure = !prefs.notificationPreviews || conv?.hidden;
+  new Notification(m.kind === 'sos' ? 'Emergency message' : secure ? 'CONNECT' : (conv?.name ?? 'New message'), {
+    body: m.kind === 'sos' && !conv?.hidden ? `${conv?.name ?? 'Someone'} sent an SOS` : secure ? 'New message' : m.body.slice(0, 120),
+    tag: secure ? 'connect' : peer,
+  });
+}
+
+client.on('content', (rc) => void onContent(rc).then(() => set({ lastSyncAt: Date.now() })));
+client.on('receipt', async (r) => {
+  for (const id of r.messageIds) {
+    const m = await getMessage(id);
+    if (!m || !m.fromMe) continue;
+    const conv = get().conversations.find((c) => c.peer === m.peer);
+    if (conv?.isGroup) {
+      // Group ticks: "delivered"/"read" once every other member's device has reported it.
+      const receipts = { ...m.receipts };
+      if (receipts[r.fromUserId] !== 'read') receipts[r.fromUserId] = r.status;
+      const others = (conv.members ?? []).filter((x) => x.userId !== get().me?.id).map((x) => x.userId);
+      const all = (s: 'delivered' | 'read') => others.length > 0 && others.every((u) => receipts[u] === s || receipts[u] === 'read');
+      const status: MessageStatus = all('read') ? 'read' : all('delivered') ? 'delivered' : m.status;
+      const next: LocalMessage = { ...m, receipts, status: STATUS_RANK[status] > STATUS_RANK[m.status] ? status : m.status };
+      if (next.status === 'read' && m.expiresIn && !m.expiresAt) next.expiresAt = Date.now() + m.expiresIn * 1000;
+      await putMessage(next);
+      continue;
+    }
+    if (STATUS_RANK[r.status] > STATUS_RANK[m.status]) {
+      const next: LocalMessage = { ...m, status: r.status };
+      // Disappearing timer for outgoing messages starts when the recipient reads them.
+      if (r.status === 'read' && m.expiresIn && !m.expiresAt) next.expiresAt = Date.now() + m.expiresIn * 1000;
+      await putMessage(next);
+    }
+  }
+});
+client.on('outbox', async (item) => {
+  set({ outbox: await client.outbox() });
+  const m = await getMessage(item.messageId);
+  if (!m) return;
+  const status: MessageStatus = item.status === 'failed' ? 'failed' : item.status === 'sent' ? 'sent' : 'sending';
+  if (STATUS_RANK[status] > STATUS_RANK[m.status] || status === 'failed') await putMessage({ ...m, status, error: item.lastError });
+  if (item.status === 'sent') set({ lastSyncAt: Date.now() });
+});
+client.on('typing', (t) => {
+  const key = t.groupId ?? t.fromUserId;
+  set({ typing: { ...get().typing, [key]: t.typing } });
+  if (t.typing) setTimeout(() => set({ typing: { ...get().typing, [key]: false } }), 6000);
+});
+client.on('group', async (e) => {
+  if (e.kind === 'removed') {
+    const c = get().conversations.find((x) => x.peer === e.group.id);
+    if (c) await upsertConversation(e.group.id, { left: true });
+    return;
+  }
+  const g = e.group as GroupInfo;
+  const fresh = !get().conversations.some((x) => x.peer === g.id);
+  await upsertConversation(g.id, (c) => ({ name: g.name, isGroup: true, members: g.members, left: false, lastMessageAt: c.lastMessageAt || e.at, lastPreview: c.lastPreview || (fresh ? 'Group created' : c.lastPreview) }));
+});
+client.on('presence', (p) => set({ presence: { ...get().presence, [p.userId]: { online: p.online, lastSeen: p.lastSeen } } }));
+client.on('connection', (s) => {
+  set({ connection: s });
+  if (s === 'online') set({ lastSyncAt: Date.now() });
+});
+client.on('device', (d) => notify(d.kind === 'linked' ? `New sign-in: ${d.device.name} (${d.device.platform}). If this wasn't you, remove it in Settings → Devices.` : `Device removed: ${d.device.name}`));
+client.on('identityChanged', ({ userId }) => set({ identityWarnings: { ...get().identityWarnings, [userId]: true } }));
+client.on('decryptError', () => notify('A message could not be decrypted. Ask the sender to resend it.', 'error'));
+client.on('signedOut', ({ reason }) => {
+  void wipeLocalData();
+  set({ signedIn: false, me: null, conversations: [], messages: [], activePeer: null });
+  notify(reason);
+});
+
+// Disappearing messages: delete locally once their time is up.
+setInterval(async () => {
+  const d = await db();
+  const now = Date.now();
+  let changed = false;
+  for (const m of await d.getAll('messages')) {
+    if (m.scheduledFor && m.scheduledFor <= now) {
+      const released = { ...m, scheduledFor: undefined };
+      await putMessage(released);
+      await upsertConversation(m.peer, (c) => (c.lastPreview.startsWith('🕒 Scheduled: ') ? { lastPreview: preview(released) } : {}));
+      continue;
+    }
+    if (m.expiresAt && m.expiresAt <= now) {
+      await dropMedia(m);
+      await d.delete('messages', m.id);
+      changed = true;
+    }
+  }
+  if (changed && get().activePeer) set({ messages: get().messages.filter((m) => !m.expiresAt || m.expiresAt > now) });
+}, 1000);
+
+
+type TranslatorApi = { availability(o: object): Promise<string>; create(o: object): Promise<{ translate(s: string): Promise<string> }> };
+type DetectorApi = { create(): Promise<{ detect(s: string): Promise<{ detectedLanguage: string; confidence: number }[]> }> };
+async function translateOnDevice(T: TranslatorApi, LD: DetectorApi, m: LocalMessage, target: string) {
+  const [best] = await (await LD.create()).detect(m.body);
+  const source = best?.detectedLanguage ?? 'en';
+  if (source === target) throw new Error('This message is already in your language.');
+  const availability = await T.availability({ sourceLanguage: source, targetLanguage: target });
+  if (availability === 'unavailable') throw new Error(`On-device translation from "${source}" to "${target}" is not supported by this browser.`);
+  const translator = await T.create({ sourceLanguage: source, targetLanguage: target });
+  await putMessage({ ...m, translation: await translator.translate(m.body) });
+}
+
+// ---------------- actions ----------------
+
+export const actions = {
+  async init() {
+    const prefs = { ...DEFAULT_PREFS, ...((await idbKV.get<Prefs>('prefs')) ?? {}) };
+    const lock = await getLock();
+    set({ prefs, locked: !!lock });
+    applyTheme(prefs.theme);
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => get().prefs.theme === 'system' && applyTheme('system'));
+    applyAccent(prefs.accent);
+    const session = await client.restore();
+    if (session) {
+      set({ signedIn: true, outbox: await client.outbox() });
+      await loadConversations();
+      client.connect();
+      void client
+        .api<MediaLimits>('/media/limits')
+        .then((mediaLimits) => set({ mediaLimits }))
+        .catch(() => undefined);
+      void resumeUploads();
+      void actions.loadGroups();
+      try {
+        const me = await client.me();
+        set({ me, needsProfile: !me.displayName });
+      } catch (e) {
+        if (!(e instanceof ApiRequestError && e.status === 0)) notify(errorText(e), 'error');
+      }
+    }
+    set({ ready: true });
+  },
+
+  async loginWithPassword(email: string, password: string) {
+    await signedIn(await client.loginWithPassword(email, password, { name: deviceName(), platform: thisPlatform() }));
+  },
+
+  /** Confirms an emailed code: "signup" creates the account, "login" signs in, "reset" sets `newPassword`. */
+  async confirmEmailCode(email: string, purpose: EmailCodePurpose, code: string, newPassword?: string) {
+    await signedIn(await client.verifyEmailCode(email, purpose, code, { name: deviceName(), platform: thisPlatform() }, newPassword));
+  },
+
+  /** `phone`: E.164, null to remove it, or omitted to leave it unchanged. */
+  async saveProfile(displayName: string, about: string, phone?: string | null) {
+    const me = await client.updateProfile({ displayName, about, ...(phone !== undefined ? { phone } : {}) });
+    set({ me: { ...get().me!, ...me }, needsProfile: false });
+  },
+
+  async updatePrivacy(privacy: Record<string, unknown>) {
+    const me = await client.updateProfile({ privacy });
+    set({ me: { ...get().me!, ...me } });
+  },
+
+  async setPrefs(patch: Partial<Prefs>, sync = true) {
+    const prefs = { ...get().prefs, ...patch };
+    await idbKV.set('prefs', prefs);
+    set({ prefs });
+    if (patch.theme) applyTheme(patch.theme);
+    if (patch.accent) applyAccent(patch.accent);
+    const shared = Object.fromEntries(Object.entries(patch).filter(([k]) => (SYNCED_PREFS as readonly string[]).includes(k))) as Record<string, string | number | boolean>;
+    if (sync && Object.keys(shared).length) void syncToOwnDevices({ prefs: shared });
+  },
+
+  /** Starts a chat with someone found by exact email address, or by a phone number they added. */
+  async startChat(by: { email: string } | { phone: string }) {
+    const user = 'email' in by ? await client.findByEmail(by.email) : await client.findByPhone(by.phone);
+    if (user.id === get().me?.id) throw new Error('That’s you.');
+    await upsertConversation(user.id, (c) => ({ name: user.displayName ?? user.email ?? user.phone ?? c.name, ...(user.phone ? { phone: user.phone } : {}) }));
+    await actions.openChat(user.id);
+  },
+
+  async openChat(peer: string | null) {
+    set({ activePeer: peer, messages: [] });
+    if (!peer) return;
+    void loadWallpaper(peer);
+    await loadMessages(peer);
+    const unreadIds = get()
+      .messages.filter((m) => !m.fromMe && m.status !== 'read')
+      .map((m) => m.id);
+    for (const m of get().messages) {
+      if (!m.fromMe && m.expiresIn && !m.expiresAt) await putMessage({ ...m, expiresAt: Date.now() + m.expiresIn * 1000, status: 'read' });
+      else if (!m.fromMe && m.status !== 'read') await putMessage({ ...m, status: 'read' });
+    }
+    // Read receipts go to each message's author (one per member in groups).
+    const byAuthor = new Map<string, string[]>();
+    for (const m of get().messages) if (unreadIds.includes(m.id)) byAuthor.set(m.from ?? peer, [...(byAuthor.get(m.from ?? peer) ?? []), m.id]);
+    for (const [author, ids] of byAuthor) void client.sendReceipt(author, ids, 'read');
+    const conv = get().conversations.find((c) => c.peer === peer);
+    if (conv?.unread) {
+      await upsertConversation(peer, { unread: 0 });
+      void syncToOwnDevices({ read: { with: peer, upTo: Date.now() } });
+    }
+    if (conv?.isGroup) return;
+    client
+      .subscribePresence([peer])
+      .then((p) => set({ presence: { ...get().presence, ...p } }))
+      .catch(() => undefined);
+  },
+
+  async sendText(peer: string, body: string, opts: { replyTo?: string; forwarded?: boolean; scheduleAt?: number } = {}) {
+    const conv = get().conversations.find((c) => c.peer === peer);
+    const { scheduleAt, ...flags } = opts;
+    const content: Content = {
+      t: 'text',
+      id: client.newId(),
+      conversationWith: peer,
+      body,
+      sentAt: scheduleAt ?? Date.now(),
+      ...flags,
+      ...(conv?.timer ? { expiresIn: conv.timer } : {}),
+      ...(scheduleAt ? { scheduledFor: scheduleAt } : {}),
+    };
+    const m: LocalMessage = {
+      id: content.id,
+      peer,
+      fromMe: true,
+      kind: 'text',
+      body,
+      sentAt: content.sentAt,
+      status: 'pending',
+      replyTo: flags.replyTo,
+      forwarded: flags.forwarded,
+      expiresIn: conv?.timer || undefined,
+      scheduledFor: scheduleAt,
+    };
+    await putMessage(m);
+    await upsertConversation(peer, { lastMessageAt: Math.max(conv?.lastMessageAt ?? 0, Date.now()), lastPreview: preview(m), draft: '' });
+    await sendTo(peer, content, scheduleAt ? { deliverAt: scheduleAt } : {});
+  },
+
+  /** Withdraws a scheduled message, if the server has not released it yet. */
+  async cancelScheduled(m: LocalMessage) {
+    const r = await client.cancelScheduled(m.id);
+    if (r.reachedServer && !r.cancelled) {
+      await putMessage({ ...m, scheduledFor: undefined });
+      throw new Error('Too late: this message has already been delivered.');
+    }
+    await removeMessage(m);
+    const me = get().me?.id;
+    if (me) await client.send(me, { t: 'unschedule', id: client.newId(), target: m.id, sentAt: Date.now() });
+  },
+
+  async pinMessage(m: LocalMessage, pinned: boolean) {
+    await putMessage({ ...m, pinned });
+    await sendTo(m.peer, { t: 'pin', id: client.newId(), target: m.id, pinned, sentAt: Date.now() });
+  },
+
+  async shareContact(peer: string, contact: { userId: string; name: string; phone?: string }) {
+    const content: Content = { t: 'contact', id: client.newId(), conversationWith: peer, contact, sentAt: Date.now() };
+    const m: LocalMessage = { id: content.id, peer, fromMe: true, kind: 'contact', body: '', contact, sentAt: content.sentAt, status: 'pending' };
+    await putMessage(m);
+    await upsertConversation(peer, { lastMessageAt: m.sentAt, lastPreview: preview(m) });
+    await sendTo(peer, content);
+  },
+
+  async openContact(userId: string, name: string) {
+    if (userId === get().me?.id) return;
+    await upsertConversation(userId, (c) => ({ name: c.name === 'Unknown' ? name : c.name }));
+    await actions.openChat(userId);
+  },
+
+  /** Forwards a message. Attachments are re-sent with the same encrypted file and key: nothing is uploaded again. */
+  async forward(m: LocalMessage, peers: string[]) {
+    for (const peer of peers) {
+      if (m.kind === 'text') await actions.sendText(peer, m.body, { forwarded: true });
+      else if (m.kind === 'contact' && m.contact) await actions.shareContact(peer, m.contact);
+      else if (m.kind === 'attachment' && m.attachment) {
+        const content: Content = { t: 'attachment', id: client.newId(), conversationWith: peer, attachment: m.attachment, sentAt: Date.now(), forwarded: true, ...(m.body ? { caption: m.body } : {}) };
+        const copy: LocalMessage = { id: content.id, peer, fromMe: true, kind: 'attachment', body: m.body, attachment: m.attachment, forwarded: true, sentAt: content.sentAt, status: 'pending' };
+        const blob = await (await db()).get('blobs', m.id);
+        if (blob) await attachBlob(copy.id, blob);
+        await putMessage(copy);
+        await upsertConversation(peer, { lastMessageAt: copy.sentAt, lastPreview: preview(copy) });
+        await sendTo(peer, content);
+      }
+    }
+  },
+
+  /** Translates a received message on this device (browser built-in Translator API); text never leaves the device. */
+  async translate(m: LocalMessage) {
+    const T = (globalThis as { Translator?: { availability(o: object): Promise<string>; create(o: object): Promise<{ translate(s: string): Promise<string> }> } }).Translator;
+    const LD = (globalThis as { LanguageDetector?: { create(): Promise<{ detect(s: string): Promise<{ detectedLanguage: string; confidence: number }[]> }> } }).LanguageDetector;
+    if (!T || !LD) throw new Error('On-device translation is not available in this browser. CONNECT never sends message text to a translation server.');
+    const target = get().prefs.translateTo;
+    try {
+      await translateOnDevice(T, LD, m, target);
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (/model|download|not available|NotSupported/i.test(msg) || (e as DOMException).name === 'NotSupportedError') {
+        throw new Error("This browser's on-device translation model isn't installed or isn't available for this language. CONNECT never sends message text to an online translator.");
+      }
+      throw e;
+    }
+  },
+
+
+  // ---------- groups ----------
+
+  async loadGroups() {
+    try {
+      const groups = await client.groups();
+      const ids = new Set(groups.map((g) => g.id));
+      for (const g of groups) await upsertConversation(g.id, (c) => ({ name: g.name, isGroup: true, members: g.members, left: false, lastMessageAt: c.lastMessageAt || new Date(g.createdAt).getTime() }));
+      for (const c of get().conversations) if (c.isGroup && !ids.has(c.peer) && !c.left) await upsertConversation(c.peer, { left: true });
+    } catch {
+      /* offline: keep cached groups */
+    }
+  },
+
+  async createGroup(name: string, memberIds: string[]) {
+    const g = await client.createGroup(name, memberIds);
+    await upsertConversation(g.id, { name: g.name, isGroup: true, members: g.members, lastMessageAt: Date.now(), lastPreview: 'Group created' });
+    await actions.openChat(g.id);
+    return g;
+  },
+
+  async renameGroup(id: string, name: string) {
+    const g = await client.renameGroup(id, name);
+    await upsertConversation(id, { name: g.name, members: g.members });
+  },
+
+  async addGroupMembers(id: string, userIds: string[]) {
+    const g = await client.addGroupMembers(id, userIds);
+    await upsertConversation(id, { members: g.members });
+  },
+
+  async removeGroupMember(id: string, userId: string) {
+    await client.removeGroupMember(id, userId);
+    if (userId === get().me?.id) await upsertConversation(id, { left: true });
+    else await actions.loadGroups();
+  },
+
+  async makeGroupAdmin(id: string, userId: string) {
+    const g = await client.makeGroupAdmin(id, userId);
+    await upsertConversation(id, { members: g.members });
+  },
+
+  async setCategory(peer: string, category: string) {
+    await upsertConversation(peer, { category: category || undefined });
+    await syncToOwnDevices({ conversation: { with: peer, category } });
+  },
+
+  // ---------- backups ----------
+
+  /** Encrypts this device's history and settings with a passphrase and returns the backup file. */
+  async exportBackup(passphrase: string, includeMedia: boolean) {
+    const d = await db();
+    const media: Record<string, { type: string; data: string }> = {};
+    if (includeMedia) {
+      for (const key of await d.getAllKeys('blobs')) {
+        const b = (await d.get('blobs', key))!;
+        if (b.size > 25 * 1024 * 1024) continue;
+        const bytes = new Uint8Array(await b.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        media[key] = { type: b.type, data: btoa(bin) };
+      }
+    }
+    const payload = { app: 'connect', version: 1, createdAt: Date.now(), userId: get().me?.id, prefs: get().prefs, conversations: await d.getAll('conversations'), messages: await d.getAll('messages'), media };
+    const bytes = await encryptBackup(payload, passphrase);
+    return new Blob([bytes as BlobPart], { type: 'application/octet-stream' });
+  },
+
+  /** Restores history from a backup file into this device (merging; existing messages are kept). */
+  async importBackup(file: Blob, passphrase: string) {
+    type Payload = { app: string; userId?: string; prefs: Prefs; conversations: Conversation[]; messages: LocalMessage[]; media: Record<string, { type: string; data: string }> };
+    let data: Payload;
+    try {
+      data = await decryptBackup<Payload>(new Uint8Array(await file.arrayBuffer()), passphrase);
+    } catch (e) {
+      throw new Error(e instanceof BackupError ? e.message : 'Could not read this backup.');
+    }
+    if (data.app !== 'connect') throw new Error('This is not a CONNECT backup.');
+    if (data.userId && data.userId !== get().me?.id) throw new Error('This backup belongs to a different account.');
+    const d = await db();
+    let added = 0;
+    for (const c of data.conversations) if (!(await d.get('conversations', c.peer))) await d.put('conversations', { ...c, unread: 0 });
+    for (const m of data.messages) {
+      if (await d.get('messages', m.id)) continue;
+      // Scheduled/pending state from the old device is not meaningful here.
+      await d.put('messages', { ...m, scheduledFor: undefined, status: m.status === 'pending' || m.status === 'sending' || m.status === 'failed' ? 'failed' : m.status });
+      added++;
+    }
+    for (const [key, v] of Object.entries(data.media ?? {})) {
+      if (await d.get('blobs', key)) continue;
+      await d.put('blobs', new Blob([Uint8Array.from(atob(v.data), (ch) => ch.charCodeAt(0))], { type: v.type }), key);
+    }
+    await actions.setPrefs(data.prefs, false);
+    await loadConversations();
+    return added;
+  },
+
+  async edit(m: LocalMessage, body: string) {
+    await putMessage({ ...m, body, edited: true });
+    await sendTo(m.peer, { t: 'edit', id: client.newId(), target: m.id, body, sentAt: Date.now() });
+  },
+
+  async deleteForEveryone(m: LocalMessage) {
+    await dropMedia(m);
+    await putMessage({ ...m, body: '', deleted: true, reactions: {}, attachment: undefined, pendingAttachment: undefined });
+    await sendTo(m.peer, { t: 'delete', id: client.newId(), target: m.id, sentAt: Date.now() });
+  },
+
+  async deleteForMe(m: LocalMessage) {
+    await dropMedia(m);
+    await (await db()).delete('messages', m.id);
+    set({ messages: get().messages.filter((x) => x.id !== m.id) });
+  },
+
+  async react(m: LocalMessage, emoji: string) {
+    const me = get().me!.id;
+    const remove = m.reactions?.[me] === emoji;
+    const reactions = { ...m.reactions };
+    if (remove) delete reactions[me];
+    else reactions[me] = emoji;
+    await putMessage({ ...m, reactions });
+    await sendTo(m.peer, { t: 'reaction', id: client.newId(), target: m.id, emoji, remove, sentAt: Date.now() });
+  },
+
+  async setTimer(peer: string, seconds: number) {
+    await upsertConversation(peer, { timer: seconds });
+    await sendTo(peer, { t: 'timer', id: client.newId(), conversationWith: peer, expiresIn: seconds, sentAt: Date.now() });
+  },
+
+  async setFlags(peer: string, flags: Partial<Pick<Conversation, 'archived' | 'hidden' | 'pinned' | 'emergencyContact'>>) {
+    await upsertConversation(peer, flags);
+    const { emergencyContact: _e, ...synced } = flags;
+    if (Object.keys(synced).length) await syncToOwnDevices({ conversation: { with: peer, ...synced } });
+  },
+
+  /** Built-in preset (or 'none'), a dim change, or null to follow the default. Synced to own devices. */
+  async setWallpaper(peer: string, wp: { preset: string; dim?: number } | { dim: number } | null) {
+    const conv = get().conversations.find((c) => c.peer === peer);
+    let next: Wallpaper | null;
+    if (wp === null) next = null;
+    else if ('preset' in wp) next = { preset: wp.preset, ...(wp.dim ? { dim: wp.dim } : {}) };
+    else next = { ...(conv?.wallpaper ?? {}), dim: wp.dim };
+    if (!next || next.preset) await setWallpaperBlob(peer, null);
+    const { local, ...synced } = (next ?? {}) as Wallpaper & { local?: boolean };
+    await upsertConversation(peer, { wallpaper: next ?? undefined });
+    if (!local) await syncToOwnDevices({ conversation: { with: peer, wallpaper: next ? synced : null } });
+  },
+
+  /** Uses a photo from this device: shown here at once, then encrypted, uploaded and synced to own devices. */
+  async setCustomWallpaper(peer: string, file: File) {
+    if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') throw new Error('Choose a photo (JPEG, PNG, WebP or HEIC).');
+    const prepared = await prepareFile(file, { compressImages: true });
+    const dim = get().conversations.find((c) => c.peer === peer)?.wallpaper?.dim;
+    await setWallpaperBlob(peer, prepared.blob);
+    await upsertConversation(peer, { wallpaper: { local: true, ...(dim ? { dim } : {}) } });
+    try {
+      const key = await uploadMedia(client, prepared.blob, { maxBytes: get().mediaLimits?.maxBytes });
+      const custom: Attachment = { ...prepared.meta, ...key };
+      const wallpaper: Wallpaper = { custom, ...(dim ? { dim } : {}) };
+      await upsertConversation(peer, { wallpaper });
+      await syncToOwnDevices({ conversation: { with: peer, wallpaper } });
+    } catch (e) {
+      notify(`Wallpaper set on this device, but it couldn't sync to your other devices: ${errorText(e)}`, 'error');
+    }
+  },
+
+  /** Local to this device. */
+  async markUnread(peer: string) {
+    await upsertConversation(peer, (c) => ({ unread: Math.max(1, c.unread) }));
+    if (get().activePeer === peer) set({ activePeer: null, messages: [] });
+  },
+
+  /** Local to this device; SOS messages still alert. */
+  async setMuted(peer: string, muted: boolean) {
+    await upsertConversation(peer, { muted });
+  },
+
+  /** Removes the conversation and its messages and media from this device only. */
+  async deleteChat(peer: string) {
+    const d = await db();
+    const msgs = await d.getAllFromIndex('messages', 'byPeer', IDBKeyRange.bound([peer, 0], [peer, Number.MAX_SAFE_INTEGER]));
+    for (const m of msgs) {
+      await dropMedia(m);
+      await d.delete('messages', m.id);
+    }
+    await d.delete('conversations', peer);
+    await setWallpaperBlob(peer, null);
+    if (get().activePeer === peer) set({ activePeer: null, messages: [] });
+    await loadConversations();
+  },
+
+  async saveDraft(peer: string, draft: string) {
+    await upsertConversation(peer, { draft });
+    clearTimeout(draftTimers.get(peer));
+    draftTimers.set(peer, setTimeout(() => void syncToOwnDevices({ conversation: { with: peer, draft } }), 1500));
+  },
+
+  async retry(id: string) {
+    await client.retry(id);
+  },
+
+  async sendSos(peers: string[], body: string, location?: { lat: number; lng: number; accuracy?: number }, battery?: number) {
+    for (const peer of peers) {
+      const content: Content = { t: 'sos', id: client.newId(), conversationWith: peer, body, location, battery, sentAt: Date.now() };
+      await putMessage({ id: content.id, peer, fromMe: true, kind: 'sos', body, sentAt: content.sentAt, status: 'pending', location, battery });
+      await upsertConversation(peer, { lastMessageAt: content.sentAt, lastPreview: '🆘 Emergency SOS', archived: false });
+      await sendTo(peer, content, { priority: 'emergency' });
+    }
+  },
+
+  async acknowledgeSos(m: LocalMessage) {
+    await putMessage({ ...m, sosAcknowledged: true });
+    await client.send(m.from ?? m.peer, { t: 'sos_ack', id: client.newId(), target: m.id, sentAt: Date.now() }, 'emergency');
+  },
+
+  /** Encrypts and uploads a file, then sends its key inside an E2E message. */
+  async sendFile(peer: string, file: File | PreparedFile, caption = '') {
+    const prepared = 'meta' in file ? file : await prepareFile(file, { compressImages: get().prefs.compressImages });
+    const max = get().mediaLimits?.maxBytes;
+    if (max && prepared.meta.size > max) throw new Error(`Files up to ${Math.round(max / 1024 / 1024)} MB can be sent.`);
+    const conv = get().conversations.find((c) => c.peer === peer);
+    const m: LocalMessage = {
+      id: client.newId(),
+      peer,
+      fromMe: true,
+      kind: 'attachment',
+      body: caption,
+      sentAt: Date.now(),
+      status: 'pending',
+      pendingAttachment: prepared.meta,
+      expiresIn: conv?.timer || undefined,
+    };
+    await attachBlob(m.id, prepared.blob);
+    await putMessage(m);
+    await upsertConversation(peer, { lastMessageAt: m.sentAt, lastPreview: preview(m) });
+    await uploadAndSend(m.id);
+  },
+
+  async retryUpload(id: string) {
+    const m = await getMessage(id);
+    if (m) await putMessage({ ...m, status: 'pending', error: undefined });
+    await uploadAndSend(id);
+  },
+
+  /** Downloads, verifies and decrypts an attachment (resumable from cached chunks). */
+  async download(id: string) {
+    if (get().transfers[id]) return;
+    const m = await getMessage(id);
+    if (!m?.attachment) return;
+    const a = m.attachment;
+    const d = await db();
+    setTransfer(id, { dir: 'down', progress: 0 });
+    try {
+      const plain = await downloadMedia(client, a, {
+        cache: {
+          get: async (i) => d.get('chunks', `${a.mediaId}:${i}`),
+          set: async (i, data) => void (await d.put('chunks', data, `${a.mediaId}:${i}`)),
+        },
+        onProgress: (r, t) => setTransfer(id, { dir: 'down', progress: t ? r / t : 1 }),
+      });
+      await attachBlob(id, new Blob([plain as BlobPart], { type: a.mime }));
+      for (let i = 0; i < a.chunkCount; i++) await d.delete('chunks', `${a.mediaId}:${i}`);
+    } catch (e) {
+      notify(e instanceof MediaError ? e.message : `Download failed: ${errorText(e)}`, 'error');
+    } finally {
+      setTransfer(id, null);
+    }
+  },
+
+  async mediaUsage() {
+    const d = await db();
+    let bytes = 0;
+    let count = 0;
+    for (const b of await d.getAll('blobs')) {
+      bytes += b.size;
+      count++;
+    }
+    return { bytes, count };
+  },
+
+  /** Removes downloaded media from this device; it can be downloaded again while the server keeps it. */
+  async clearDownloadedMedia() {
+    const d = await db();
+    const keep = new Set((await d.getAll('messages')).filter((m) => m.pendingAttachment && !m.attachment).map((m) => m.id));
+    for (const key of await d.getAllKeys('blobs')) if (!keep.has(key) && !key.startsWith('wp:')) await d.delete('blobs', key);
+    await d.clear('chunks');
+    for (const url of Object.values(get().mediaUrls)) URL.revokeObjectURL(url);
+    set({ mediaUrls: {} });
+    if (get().activePeer) await loadMessages(get().activePeer!);
+  },
+
+  async logout() {
+    await client.logout().catch(() => undefined);
+  },
+};
+
+const uploading = new Set<string>();
+const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+async function uploadAndSend(id: string) {
+  if (uploading.has(id)) return;
+  const m = await getMessage(id);
+  const blob = await (await db()).get('blobs', id);
+  if (!m || !m.pendingAttachment || !blob) return;
+  uploading.add(id);
+  setTransfer(id, { dir: 'up', progress: 0 });
+  try {
+    await putMessage({ ...m, status: 'sending' });
+    const key = await uploadMedia(client, blob, {
+      maxBytes: get().mediaLimits?.maxBytes,
+      onProgress: (s, t) => setTransfer(id, { dir: 'up', progress: t ? s / t : 1 }),
+    });
+    const attachment: Attachment = { ...m.pendingAttachment, ...key };
+    const content: Content = {
+      t: 'attachment',
+      id,
+      conversationWith: m.peer,
+      attachment,
+      sentAt: m.sentAt,
+      ...(m.body ? { caption: m.body } : {}),
+      ...(m.expiresIn ? { expiresIn: m.expiresIn } : {}),
+    };
+    const latest = (await getMessage(id)) ?? m;
+    await putMessage({ ...latest, attachment, pendingAttachment: undefined, status: 'pending' });
+    await sendTo(m.peer, content);
+  } catch (e) {
+    const latest = (await getMessage(id)) ?? m;
+    await putMessage({ ...latest, status: 'failed', error: e instanceof MediaError || e instanceof Error ? e.message : 'Upload failed' });
+  } finally {
+    uploading.delete(id);
+    setTransfer(id, null);
+  }
+}
+
+/** After a restart, uploads interrupted mid-way start again from the locally kept file. */
+async function resumeUploads() {
+  const pending = (await (await db()).getAll('messages')).filter((m) => m.fromMe && m.pendingAttachment && !m.attachment && m.status !== 'failed');
+  for (const m of pending) void uploadAndSend(m.id);
+}
+
+async function syncToOwnDevices(payload: Omit<Extract<Content, { t: 'sync' }>, 't' | 'id' | 'sentAt'>) {
+  const me = get().me?.id;
+  if (!me) return;
+  await client.send(me, { t: 'sync', id: client.newId(), sentAt: Date.now(), ...payload });
+}
+
+async function signedIn(r: AuthResult) {
+  try {
+    localStorage.setItem('connect.email', r.user.email ?? '');
+  } catch {
+    /* private mode */
+  }
+  set({ signedIn: true, me: { ...r.user, privacy: {} }, needsProfile: !r.user.displayName });
+  client.connect();
+  const me = await client.me();
+  set({ me });
+}
+
+/** Which app this is, for the linked-devices list: the Windows/macOS desktop app, the Android/iOS app, or a browser. */
+function thisPlatform(): Platform {
+  const w = window as unknown as { __TAURI_INTERNALS__?: unknown; Capacitor?: { getPlatform?: () => string } };
+  const native = w.Capacitor?.getPlatform?.();
+  if (native === 'android' || native === 'ios') return native;
+  if (w.__TAURI_INTERNALS__) return /Mac OS/.test(navigator.userAgent) ? 'macos' : 'windows';
+  return 'web';
+}
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const os = /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return `${browser}${os ? ` on ${os}` : ''}`;
+}
+
+/** Only ids from ACCENTS are applied, so a synced value can never inject arbitrary CSS. */
+function applyAccent(id: string) {
+  const a = ACCENTS.find((x) => x[0] === id) ?? ACCENTS[0];
+  const root = document.documentElement.style;
+  root.setProperty('--accent', a[2]);
+  root.setProperty('--accent-2', a[3]);
+}
+
+function applyTheme(theme: Prefs['theme']) {
+  const dark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.classList.toggle('dark', dark);
+  set({ dark });
+}
+
+const WALLPAPER_KEY = (peer: string) => `wp:${peer}`;
+
+async function setWallpaperBlob(peer: string, blob: Blob | null) {
+  const d = await db();
+  if (blob) await d.put('blobs', blob, WALLPAPER_KEY(peer));
+  else await d.delete('blobs', WALLPAPER_KEY(peer));
+  const urls = { ...get().wallpaperUrls };
+  if (urls[peer]) URL.revokeObjectURL(urls[peer]);
+  if (blob) urls[peer] = URL.createObjectURL(blob);
+  else delete urls[peer];
+  set({ wallpaperUrls: urls });
+}
+
+async function loadWallpaper(peer: string) {
+  if (get().wallpaperUrls[peer]) return;
+  const blob = await (await db()).get('blobs', WALLPAPER_KEY(peer));
+  if (blob) set({ wallpaperUrls: { ...get().wallpaperUrls, [peer]: URL.createObjectURL(blob) } });
+}
+
+/** Applies a wallpaper that arrived from one of our own devices (downloading a custom image first). */
+async function receiveWallpaper(peer: string, wp: Wallpaper | null) {
+  if (wp?.custom) {
+    const a = wp.custom;
+    try {
+      const plain = await downloadMedia(client, a, {});
+      await setWallpaperBlob(peer, new Blob([plain as BlobPart], { type: a.mime }));
+    } catch {
+      return; // expired or unavailable: keep the current wallpaper
+    }
+  } else {
+    await setWallpaperBlob(peer, null);
+  }
+  await upsertConversation(peer, { wallpaper: wp ?? undefined });
+}

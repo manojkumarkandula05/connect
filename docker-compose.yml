@@ -1,0 +1,85 @@
+# Production-like stack: PostgreSQL, Redis, API (2 replicas behind nginx), web.
+# Usage: cp infra/.env.production.example .env && docker compose up -d --build
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: connect
+      POSTGRES_USER: connect
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U connect"], interval: 5s, retries: 10 }
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+
+  # S3-compatible object storage for encrypted attachments. Swap for AWS S3 / R2 / B2 by changing S3_* settings.
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: connect
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+    volumes: [mediadata:/data]
+    restart: unless-stopped
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on: [minio]
+    entrypoint: ["/bin/sh", "-c", "until mc alias set m http://minio:9000 connect $$MINIO_ROOT_PASSWORD; do sleep 2; done; mc mb -p m/connect-media"]
+    environment:
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+
+  api:
+    build: { context: ., dockerfile: infra/Dockerfile.api }
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://connect:${POSTGRES_PASSWORD}@postgres:5432/connect
+      REDIS_URL: redis://redis:6379
+      TRUST_PROXY: "true"
+      MEDIA_STORE: s3
+      S3_BUCKET: connect-media
+      S3_ENDPOINT: http://minio:9000
+      S3_FORCE_PATH_STYLE: "true"
+      S3_ACCESS_KEY_ID: connect
+      S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+      minio-init: { condition: service_completed_successfully }
+    deploy: { replicas: 2 }
+    restart: unless-stopped
+
+  # Optional (docker compose --profile calls up): TURN relay for 1:1 calls behind strict NATs.
+  # Set TURN_SECRET in .env and TURN_URLS / STUN_URLS to this host's public name.
+  coturn:
+    image: coturn/coturn:latest
+    profiles: [calls]
+    network_mode: host
+    command: ["-n", "--use-auth-secret", "--static-auth-secret=${TURN_SECRET:?set TURN_SECRET}", "--realm=connect", "--no-cli", "--fingerprint", "--no-multicast-peers", "--denied-peer-ip=10.0.0.0-10.255.255.255", "--denied-peer-ip=172.16.0.0-172.31.255.255", "--denied-peer-ip=192.168.0.0-192.168.255.255"]
+    restart: unless-stopped
+
+  # Optional (docker compose --profile calls up): LiveKit SFU for group calls. Needs TLS in front
+  # and LIVEKIT_KEYS="<key>: <secret>" in .env; set LIVEKIT_URL/API_KEY/API_SECRET for the api too.
+  livekit:
+    image: livekit/livekit-server:latest
+    profiles: [calls]
+    network_mode: host
+    environment:
+      LIVEKIT_KEYS: ${LIVEKIT_KEYS:-}
+    command: ["--node-ip", "${PUBLIC_IP:-127.0.0.1}"]
+    restart: unless-stopped
+
+  web:
+    build: { context: ., dockerfile: infra/Dockerfile.web }
+    ports: ["8080:8080"]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  mediadata:
