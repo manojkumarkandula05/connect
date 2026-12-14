@@ -43,6 +43,8 @@ export interface Session {
   /** The final standings line once finished. */
   result?: string;
   inviteId: string;
+  /** Host's choice: computer players to fill empty seats when the game starts. */
+  wantBots?: number;
   max: number;
   min: number;
 }
@@ -70,12 +72,36 @@ const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0]! >>> 1;
 const myId = () => useApp.getState().me?.id ?? '';
 const total = (logs: Record<string, unknown[]>) => Object.values(logs).reduce((n, l) => n + l.length, 0);
 
+/**
+ * Computer players fill empty seats when friends don't. Their ids are `bot:<n>:<name>`; whoever is the
+ * first human still playing runs them (so they keep going if the host leaves), and their moves and
+ * scores travel like anyone else's. They play like people: they pause to think and sometimes slip up.
+ */
+export const isBot = (id: string) => id.startsWith('bot:');
+const BOT_POOL = ['Aarav', 'Meera', 'Kabir', 'Zoya', 'Rohan', 'Isha', 'Vikram', 'Ananya', 'Dev', 'Tara', 'Arjun', 'Riya', 'Sam', 'Leah', 'Omar', 'Nina'];
+/** Human-sounding names for computer players, different for every game. */
+export function botNames(seed: number, n: number) {
+  const pool = [...BOT_POOL];
+  let x = seed >>> 0 || 1;
+  const out: string[] = [];
+  for (let i = 0; i < n && pool.length; i++) {
+    x = (Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0;
+    out.push(pool.splice(x % pool.length, 1)[0]!);
+  }
+  return out;
+}
+const botIds = (seed: number, from: number, n: number) => botNames(seed, n).map((name, i) => `bot:${from + i}:${name}`);
+/** The player whose device runs the computer players. */
+export const botDriver = (s: Pick<Session, 'players' | 'left'>) => s.players.find((p) => !isBot(p) && !s.left.includes(p));
+
 export function playerName(s: Pick<Session, 'chat'>, userId: string) {
+  if (isBot(userId)) return userId.split(':')[2] ?? 'Player';
   return userId === myId() ? 'You' : memberName(s.chat, userId) || useApp.getState().conversations.find((c) => c.peer === userId)?.name || 'Friend';
 }
 
 let lastSent = 0;
 function send(s: Pick<Session, 'chat' | 'group' | 'session' | 'game'>, action: GameContent['action'], extra: { seed?: number; score?: number; data?: string } = {}, id: string = client.newId()) {
+  if (!s.chat) return Promise.resolve(undefined); // a race against computer players only: nothing to send
   const base = { t: 'game' as const, id, session: s.session, game: s.game, action, ...extra, sentAt: Date.now() };
   // Only the invite waits for someone who is offline; live game traffic is useless after a few minutes.
   const opts = action === 'invite' ? {} : { ttlSec: 600 };
@@ -152,13 +178,22 @@ export const games = {
     await send({ chat: m.peer, group: !!conv?.isGroup, session: m.game.session, game: m.game.id }, 'decline');
   },
 
-  /** Host: starts with everyone who has joined. */
-  start() {
+  /** Host: starts with everyone who has joined, and `bots` computer players in the empty seats. */
+  start(bots?: number) {
     const s = gs().open?.s;
-    if (!s || s.host !== s.me || s.phase !== 'lobby' || s.joined.length < s.min) return;
-    const players = s.joined.slice(0, s.max);
+    if (s && bots === undefined) bots = s.wantBots ?? 0;
+    bots ??= 0;
+    if (!s || s.host !== s.me || s.phase !== 'lobby') return;
+    const humans = s.joined.slice(0, s.max);
+    const players = [...humans, ...botIds(s.seed, humans.length, Math.max(0, Math.min(bots, s.max - humans.length)))];
+    if (players.length < Math.max(2, s.min)) return;
     setS({ players, phase: 'countdown', startsAt: Date.now() + 3000 });
     void send(s, 'start', { data: JSON.stringify({ players }) });
+  },
+
+  /** Host: how many computer players to add at the start. */
+  setBots(n: number) {
+    setS({ wantBots: Math.max(0, n) });
   },
 
   /** Live score during a race (throttled by the caller). */
@@ -174,6 +209,7 @@ export const games = {
     if (!s || s.done[s.me]) return;
     setS((x) => ({ scores: { ...x.scores, [x.me]: score }, done: { ...x.done, [x.me]: true } }));
     void send(s, 'finish', { score });
+    if (!s.chat) return void checkRaceDone();
     // Make sure friends get the final score: repeat it while anyone is still playing.
     for (const wait of [4000, 10_000, 20_000])
       setTimeout(() => {
@@ -192,6 +228,24 @@ export const games = {
     void send(s, 'move', { data: JSON.stringify({ logs }) });
   },
 
+  /** Turn games: plays a computer player's move (only on the device that runs them). */
+  botMove(seatId: string, move: unknown) {
+    const s = gs().open?.s;
+    if (!s || s.phase !== 'playing' || !isBot(seatId) || botDriver(s) !== s.me) return;
+    const logs = { ...s.logs, [seatId]: [...(s.logs[seatId] ?? []), move] };
+    setS({ logs });
+    void send(s, 'move', { data: JSON.stringify({ logs }) });
+  },
+
+  /** Races the computer players alone (no chat involved). */
+  raceBots(id: string, bots: number) {
+    const seed = randomSeed();
+    const me = myId();
+    const s: Session = { ...newSession({ session: client.newId(), game: id, seed, chat: '', group: false, host: me, inviteId: '' }), phase: 'countdown', startsAt: Date.now() + 3000 };
+    s.players = [me, ...botIds(seed, 1, bots)];
+    useGames.setState({ open: { id, seed, s } });
+  },
+
   /** Turn games: the game is over (every device works this out from the same moves). */
   over(text: string) {
     const s = gs().open?.s;
@@ -203,10 +257,13 @@ export const games = {
   /** Begins playing once the countdown ends. */
   started() {
     setS({ phase: 'playing' });
+    const s = gs().open?.s;
+    if (s && gameMeta(s.game)?.mode === 'race' && botDriver(s) === s.me) runRaceBots(s);
   },
 
   /** Closes the game; a game in progress is forfeited and the others are told. */
   close() {
+    stopRaceBots();
     const s = gs().open?.s;
     if (s && !['done', 'cancelled'].includes(s.phase)) void send(s, 'leave');
     useGames.setState({ open: null });
@@ -223,10 +280,50 @@ async function checkRaceDone() {
   const tie = ranked.length > 1 && (s.scores[ranked[1]!] ?? 0) === (s.scores[top] ?? 0);
   const text = tie ? `Tie · ${(s.scores[top] ?? 0).toLocaleString()}` : `${playerName(s, top) === 'You' ? 'You won' : `${playerName(s, top)} won`} · ${(s.scores[top] ?? 0).toLocaleString()}`;
   setS({ phase: 'done', result: text });
-  if (!s.group && s.players.length === 2) {
+  if (s.chat && !s.group && s.players.length === 2) {
     const them = s.players.find((p) => p !== s.me)!;
     await markInvite(s.chat, s.session, { result: { me: s.scores[s.me] ?? 0, them: s.scores[them] ?? 0 } });
-  } else await markInvite(s.chat, s.session, { text });
+  } else if (s.chat) await markInvite(s.chat, s.session, { text });
+}
+
+/**
+ * Race bots: each gets a final score drawn around what a typical player scores in that game and a time to
+ * reach it, then posts scores as it goes, like someone playing. Some have a good run, some crash early.
+ */
+let raceTimers: ReturnType<typeof setTimeout>[] = [];
+function stopRaceBots() {
+  raceTimers.forEach(clearTimeout);
+  raceTimers = [];
+}
+function runRaceBots(s: Session) {
+  stopRaceBots();
+  const meta = gameMeta(s.game);
+  if (!meta?.typical) return;
+  for (const id of s.players.filter(isBot)) {
+    const luck = Math.random();
+    const final = Math.max(1, Math.round(meta.typical * (luck < 0.15 ? 0.25 + Math.random() * 0.3 : 0.6 + Math.random() * 0.9)));
+    const [lo, hi] = meta.typicalTime ?? [40, 150];
+    const secs = (lo + Math.random() * (hi - lo)) * (luck < 0.15 ? 0.5 : 1);
+    let t = 0;
+    let shown = 0;
+    // Puzzles only have a score at the end; arcade games count up as you play.
+    while (t < secs && s.game !== 'sudoku') {
+      t += 1.5 + Math.random() * 3.5;
+      const k = Math.min(1, t / secs);
+      const score = Math.min(final, Math.round(final * (k * 0.7 + k * k * 0.3) * (0.92 + Math.random() * 0.08)));
+      if (score <= shown) continue;
+      shown = score;
+      raceTimers.push(setTimeout(() => botScore(s.session, id, score, false), t * 1000));
+    }
+    raceTimers.push(setTimeout(() => botScore(s.session, id, final, true), secs * 1000 + 800));
+  }
+}
+function botScore(session: string, id: string, score: number, finished: boolean) {
+  const s = gs().open?.s;
+  if (!s || s.session !== session || s.phase !== 'playing' || s.done[id]) return;
+  setS((x) => ({ scores: { ...x.scores, [id]: Math.max(x.scores[id] ?? 0, score) }, done: finished ? { ...x.done, [id]: true } : x.done }));
+  void send(s, finished ? 'finish' : 'score', { score, data: JSON.stringify({ bot: id }) });
+  if (finished) void checkRaceDone();
 }
 
 // Turn games: re-send the moves to anyone who hasn't confirmed them yet.
@@ -235,7 +332,7 @@ setInterval(() => {
   if (!s || (s.phase !== 'playing' && s.phase !== 'done') || gameMeta(s.game)?.mode !== 'turn') return;
   const n = total(s.logs);
   if (!n || Date.now() - lastSent < 3500) return;
-  const behind = s.players.some((p) => p !== s.me && !s.left.includes(p) && (s.heard[p] ?? 0) < n);
+  const behind = s.players.some((p) => p !== s.me && !isBot(p) && !s.left.includes(p) && (s.heard[p] ?? 0) < n);
   if (behind) void send(s, 'move', { data: JSON.stringify({ logs: s.logs }) });
 }, 1500);
 
@@ -278,6 +375,9 @@ export async function onGameContent(rc: ReceivedContent) {
         setS({ joined });
         // A 1:1 game starts as soon as the friend is in; a group game when it's full (or the host taps Start).
         if (!s.group || joined.length >= s.max) games.start();
+      } else if (s && s.host === s.me && s.phase !== 'lobby' && !s.players.includes(from)) {
+        // Joined after the game began (maybe with computer players): tell them, so they aren't left waiting.
+        await send(s, 'start', { data: JSON.stringify({ players: s.players }) });
       } else if (!s && !rc.groupId) {
         const inv = await inviteFor(chat, c.session);
         if (inv?.fromMe) await send({ chat, group: false, session: c.session, game: c.game }, 'leave'); // we are no longer in that game
@@ -298,6 +398,17 @@ export async function onGameContent(rc: ReceivedContent) {
       setS({ players, phase: 'countdown', startsAt: Date.now() + 3000 });
       return;
     }
+    case 'score':
+    case 'finish': {
+      const bot = typeof data.bot === 'string' && isBot(data.bot) && s?.players.includes(data.bot) && from === botDriver(s) ? data.bot : null;
+      if (!bot) break;
+      if (!s || s.done[bot]) return;
+      setS((x) => ({ scores: { ...x.scores, [bot]: Math.max(x.scores[bot] ?? 0, c.score ?? 0) }, done: c.action === 'finish' ? { ...x.done, [bot]: true } : x.done }));
+      if (c.action === 'finish') await checkRaceDone();
+      return;
+    }
+  }
+  switch (c.action) {
     case 'score':
       if (s && !s.done[from]) setS((x) => ({ scores: { ...x.scores, [from]: Math.max(x.scores[from] ?? 0, c.score ?? 0) } }));
       return;
@@ -334,8 +445,13 @@ export async function onGameContent(rc: ReceivedContent) {
         return;
       }
       if (s.phase === 'done' || s.left.includes(from)) return;
+      const wasDriver = botDriver(s) === from;
       setS((x) => ({ left: [...x.left, from], done: { ...x.done } }));
-      if (gameMeta(s.game)?.mode === 'race') await checkRaceDone();
+      if (gameMeta(s.game)?.mode === 'race') {
+        // Their computer players stop where they were.
+        if (wasDriver) setS((x) => ({ done: { ...x.done, ...Object.fromEntries(x.players.filter(isBot).map((b) => [b, true])) } }));
+        await checkRaceDone();
+      }
       return;
   }
 }

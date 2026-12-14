@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { loadChunk } from '../lib/chunks';
 import { client, useApp } from '../lib/engine';
 import { idbKV } from '../lib/idb';
-import { games, playerName, useGames, type Session } from '../lib/gameplay';
+import { botDriver, botNames, games, isBot, playerName, useGames, type Session } from '../lib/gameplay';
 import { DEFAULT_KEYS, gameMeta, type Ctl, type GameMeta } from './meta';
 import { resolveColor, type CreateGame, type Game, type Input, type Key, type Theme } from './core';
 import type { BoardProps, Net, Seat } from './net';
@@ -35,7 +35,6 @@ const BOARDS: Record<string, ComponentType<BoardProps>> = {
   penfight: lazy(() => loadChunk(() => import('./PenFight'))),
 };
 
-const BOT_NAMES = ['Robo', 'Pixel', 'Nova', 'Echo', 'Byte', 'Zip', 'Kiwi'];
 
 /** Shown instead of a blank screen if a game can't load or stops with an error. */
 function GameError({ detail }: { detail?: string }) {
@@ -227,7 +226,7 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
         </button>
         <div className="min-w-0 flex-1">
           <div className={`truncate font-semibold tracking-tight ${compact ? 'text-[14px]' : 'text-[16px]'}`}>{meta.name}</div>
-          {!compact && <div className="truncate text-[12px] muted">{s ? (s.group ? 'Group game' : `With ${playerName(s, others[0] ?? s.chat)}`) : meta.mode === 'turn' && meta.solo > 1 ? 'Against the computer' : `Best ${best.toLocaleString()}`}</div>}
+          {!compact && <div className="truncate text-[12px] muted">{s ? (!s.chat ? `Racing ${s.players.length - 1} computer player${s.players.length > 2 ? 's' : ''}` : s.group ? 'Group game' : `With ${playerName(s, others[0] ?? s.chat)}`) : meta.mode === 'turn' && meta.solo > 1 ? 'Against the computer' : `Best ${best.toLocaleString()}`}</div>}
         </div>
         {s && meta.mode === 'race' && others.length > 0 && (
           <div className="no-scrollbar flex max-w-[55%] gap-1.5 overflow-x-auto">
@@ -293,13 +292,15 @@ function Board({ meta, seed, running, touch, rotated, onScore, onOver, onAgain }
 
   const net: Net = useMemo(() => {
     if (!s) {
-      const list: Seat[] = soloLogs.map((_, i) => ({ id: i === 0 ? (me?.id ?? 'me') : `bot-${i}`, name: i === 0 ? 'You' : BOT_NAMES[i - 1]!, me: i === 0, bot: i > 0, left: false }));
+      const names = botNames(seed, soloLogs.length);
+      const list: Seat[] = soloLogs.map((_, i) => ({ id: i === 0 ? (me?.id ?? 'me') : `bot:${i}:${names[i - 1]}`, name: i === 0 ? 'You' : names[i - 1]!, me: i === 0, bot: i > 0, left: false }));
       return {
         seed,
         seats: list,
         me: 0,
         logs: soloLogs,
         solo: true,
+        drivesBots: true,
         play: (m) => setSoloLogs((l) => l.map((x, i) => (i === 0 ? [...x, m] : x))),
         bot: (seat, m) => setSoloLogs((l) => l.map((x, i) => (i === seat ? [...x, m] : x))),
         over: () => undefined,
@@ -314,15 +315,16 @@ function Board({ meta, seed, running, touch, rotated, onScore, onOver, onAgain }
             : undefined,
       };
     }
-    const list: Seat[] = s.players.map((id) => ({ id, name: playerName(s, id), me: id === s.me, bot: false, left: s.left.includes(id) }));
+    const list: Seat[] = s.players.map((id) => ({ id, name: playerName(s, id), me: id === s.me, bot: isBot(id), left: s.left.includes(id) }));
     return {
       seed: s.seed,
       seats: list,
       me: Math.max(0, s.players.indexOf(s.me)),
       logs: s.players.map((id) => s.logs[id] ?? []),
       solo: false,
+      drivesBots: botDriver(s) === s.me,
       play: (m) => games.move(m),
-      bot: () => undefined,
+      bot: (seat, m) => games.botMove(s.players[seat]!, m),
       over: (r) => games.over(r.text),
       again: () => void games.challenge(s.chat, meta.id),
     };
@@ -356,6 +358,16 @@ function SessionOverlay({ s, meta, over }: { s: Session; meta: GameMeta; over: b
     games.playSolo(meta.id, s.seed);
   };
   const host = s.host === s.me;
+  // Computer players can fill empty seats in games that have them (not word games).
+  const botsOk = meta.mode === 'turn' ? meta.solo > 1 : !!meta.typical;
+  const free = Math.max(0, s.max - s.joined.length);
+  const bots = Math.min(s.wantBots ?? 0, free);
+  const seated = s.joined.length + bots;
+  const vsComputer = () => {
+    games.close();
+    if (meta.mode === 'race') games.raceBots(meta.id, 2);
+    else games.playSolo(meta.id, s.seed);
+  };
   if (s.phase === 'lobby')
     return (
       <Panel>
@@ -372,9 +384,23 @@ function SessionOverlay({ s, meta, over }: { s: Session; meta: GameMeta; over: b
             ))}
           </div>
         )}
-        {host && s.group && (
-          <button className="btn-primary mt-5 w-full disabled:opacity-40" disabled={s.joined.length < s.min} onClick={() => games.start()}>
-            {s.joined.length < s.min ? `Need ${s.min - s.joined.length} more` : `Start with ${s.joined.length}`}
+        {host && botsOk && free > 0 && (
+          <div className="mt-4 flex items-center justify-between rounded-2xl bg-black/[0.04] px-3 py-2 dark:bg-white/[0.06]">
+            <span className="text-left text-[13px] font-medium">Computer players</span>
+            <span className="flex items-center gap-2">
+              <button aria-label="Fewer computer players" className="grid h-8 w-8 place-items-center rounded-full bg-black/[0.07] text-[16px] font-bold disabled:opacity-30 dark:bg-white/10" disabled={bots <= 0} onClick={() => games.setBots(bots - 1)}>
+                −
+              </button>
+              <span className="w-4 text-center text-[15px] font-bold tabular-nums">{bots}</span>
+              <button aria-label="More computer players" className="grid h-8 w-8 place-items-center rounded-full bg-black/[0.07] text-[16px] font-bold disabled:opacity-30 dark:bg-white/10" disabled={bots >= free} onClick={() => games.setBots(bots + 1)}>
+                +
+              </button>
+            </span>
+          </div>
+        )}
+        {host && (s.group || bots > 0) && (
+          <button className="btn-primary mt-3 w-full disabled:opacity-40" disabled={seated < Math.max(2, s.min)} onClick={() => games.start()}>
+            {seated < Math.max(2, s.min) ? `Need ${Math.max(2, s.min) - seated} more` : bots ? `Start · ${s.joined.length} + ${bots} computer` : `Start with ${s.joined.length}`}
           </button>
         )}
         <button className="mt-2 w-full rounded-full bg-black/[0.06] py-2.5 font-semibold dark:bg-white/10" onClick={soloInstead}>
@@ -386,7 +412,12 @@ function SessionOverlay({ s, meta, over }: { s: Session; meta: GameMeta; over: b
     return (
       <Panel>
         <div className="text-[17px] font-semibold">{s.reason === 'declined' ? `${playerName(s, s.chat)} can’t play right now` : s.reason === 'full' ? 'This game started without you' : 'The host left the game'}</div>
-        <button className="btn-primary mt-5 w-full" onClick={soloInstead}>
+        {botsOk && (
+          <button className="btn-primary mt-5 w-full" onClick={vsComputer}>
+            Play computer players
+          </button>
+        )}
+        <button className={botsOk ? 'mt-2 w-full rounded-full bg-black/[0.06] py-2.5 font-semibold dark:bg-white/10' : 'btn-primary mt-5 w-full'} onClick={soloInstead}>
           Play solo
         </button>
       </Panel>
@@ -412,8 +443,8 @@ function SessionOverlay({ s, meta, over }: { s: Session; meta: GameMeta; over: b
         <div className="mt-1 text-[20px] font-bold">{s.result}</div>
         <Standings s={s} ranked={ranked} />
         <div className="mt-5 flex gap-2">
-          <button className="btn-primary flex-1" onClick={() => void games.challenge(s.chat, meta.id)}>
-            Rematch
+          <button className="btn-primary flex-1" onClick={() => (s.chat ? void games.challenge(s.chat, meta.id) : (games.close(), games.raceBots(meta.id, s.players.filter(isBot).length)))}>
+            {s.chat ? 'Rematch' : 'Race again'}
           </button>
           <button className="flex-1 rounded-full bg-black/[0.06] py-2.5 font-semibold dark:bg-white/10" onClick={() => games.close()}>
             Done
@@ -446,7 +477,10 @@ function Standings({ s, ranked }: { s: Session; ranked: string[] }) {
       {ranked.map((p, i) => (
         <div key={p} className={`flex items-center gap-2.5 rounded-2xl px-3 py-2 ${p === s.me ? 'bg-accent/15' : 'bg-black/[0.04] dark:bg-white/[0.06]'}`}>
           <span className="w-5 text-center text-[14px]">{['🥇', '🥈', '🥉'][i] ?? i + 1}</span>
-          <span className="min-w-0 flex-1 truncate text-[14px] font-medium">{playerName(s, p)}</span>
+          <span className="min-w-0 flex-1 truncate text-[14px] font-medium">
+            {playerName(s, p)}
+            {isBot(p) && <span className="ml-1 text-[11px] opacity-60" title="Computer player">🤖</span>}
+          </span>
           <span className="text-[14px] font-bold tabular-nums">{s.left.includes(p) && !s.done[p] ? 'left' : (s.scores[p] ?? 0).toLocaleString()}</span>
           {!s.done[p] && !s.left.includes(p) && <span className="h-2 w-2 animate-pulse rounded-full bg-accent" title="still playing" />}
         </div>

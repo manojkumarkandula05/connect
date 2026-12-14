@@ -20,8 +20,10 @@ export interface Net<M = unknown> {
   /** Each seat's moves, in order. */
   logs: M[][];
   solo: boolean;
+  /** This device plays the computer seats (alone: always; with friends: the first player still in). */
+  drivesBots: boolean;
   play(move: M): void;
-  /** Alone: plays a move for a computer seat. */
+  /** Plays a move for a computer seat. */
   bot(seat: number, move: M): void;
   /** Multiplayer: records the result in the chat (every device reaches the same result). */
   over(result: { text: string }): void;

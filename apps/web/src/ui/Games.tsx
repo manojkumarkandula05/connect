@@ -122,6 +122,11 @@ export function Games() {
             <button className="btn-primary w-full" onClick={() => (setPicked(null), games.playSolo(picked.id))}>
               {picked.mode === 'turn' && picked.solo > 1 ? 'Play against the computer' : picked.solo === 1 && picked.mode === 'turn' ? 'Practice alone' : 'Play'}
             </button>
+            {picked.mode === 'race' && picked.typical && (
+              <button className="w-full rounded-full bg-black/[0.05] py-3 text-[15px] font-semibold transition active:scale-[0.98] dark:bg-white/[0.07]" onClick={() => (setPicked(null), games.raceBots(picked.id, 3))}>
+                Race computer players
+              </button>
+            )}
             <button className="w-full rounded-full bg-black/[0.05] py-3 text-[15px] font-semibold transition active:scale-[0.98] dark:bg-white/[0.07]" onClick={() => setChallenging({ game: picked })}>
               Play with friends
             </button>

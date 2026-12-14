@@ -22,6 +22,11 @@ export function Players({ net, turn, scores, label, colors = SEAT_COLORS }: { ne
               {label ? label(i) : s.name.slice(0, 1).toUpperCase()}
             </span>
             <span className="max-w-[84px] truncate text-[13px] font-semibold text-ink-900 dark:text-ink-50">{s.me ? 'You' : s.name}</span>
+            {s.bot && (
+              <span title="Computer player" className="-ml-1 text-[11px] opacity-60">
+                🤖
+              </span>
+            )}
             {scores && <span className="text-[13px] font-bold tabular-nums text-ink-900 dark:text-ink-50">{scores[i]}</span>}
           </div>
         );
@@ -39,24 +44,29 @@ export function TurnLine({ net, turn, done, children }: { net: Net; turn: number
         children
       ) : (
         <div key={`${turn}`} className={`animate-pop rounded-full px-4 py-1.5 text-[13.5px] font-semibold ${mine ? 'text-white' : 'bg-black/[0.05] dark:bg-white/[0.07]'}`} style={mine ? { background: SEAT_COLORS[turn] } : undefined}>
-          {mine ? 'Your turn' : s?.left ? `${s.name} left` : `${s?.name ?? '…'} ${s?.bot ? 'is thinking…' : 'is playing…'}`}
+          {mine ? 'Your turn' : s?.left ? `${s.name} left` : `${s?.name ?? '…'} is playing…`}
         </div>
       )}
     </div>
   );
 }
 
-/** Plays for a computer seat after a short, human-feeling pause. */
+/**
+ * Plays for a computer seat the way a person would: a pause to think that varies from move to move
+ * (now and then a long one), so the table never feels mechanical. Runs only on the device that drives bots.
+ */
 export function useBot(net: Net, turn: number, done: boolean, pick: () => unknown, delay = 700, key: unknown = undefined) {
   const pickRef = useRef(pick);
   pickRef.current = pick;
   const total = net.logs.reduce((n, l) => n + l.length, 0);
   useEffect(() => {
-    if (done || !net.solo || !net.seats[turn]?.bot) return;
+    if (done || !net.drivesBots || !net.seats[turn]?.bot) return;
+    const r = Math.random();
+    const wait = delay * (r < 0.15 ? 0.55 : r > 0.85 ? 2.2 + Math.random() * 1.5 : 0.8 + Math.random() * 0.9);
     const t = setTimeout(() => {
       const m = pickRef.current();
       if (m !== undefined) net.bot(turn, m);
-    }, delay + Math.random() * delay * 0.6);
+    }, wait);
     return () => clearTimeout(t);
   }, [turn, total, done, key]); // eslint-disable-line react-hooks/exhaustive-deps
 }
