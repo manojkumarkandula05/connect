@@ -159,6 +159,8 @@ export const ContentSchema = z.discriminatedUnion('t', [
         pinned: z.boolean().optional(),
         draft: z.string().max(64 * 1024).optional(),
         category: z.string().max(32).optional(),
+        /** A private nickname for this contact, seen only by the user (null removes it). */
+        nickname: z.string().max(64).nullable().optional(),
         /** Per-chat wallpaper: a built-in preset id, or an encrypted image uploaded like any attachment. null resets to the default. */
         wallpaper: WallpaperSchema.nullable().optional(),
       })

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { MAX_GROUP_MEMBERS } from '@connect/protocol';
-import { actions, client, errorText, notify, useApp } from '../lib/engine';
+import { actions, client, errorText, memberName, notify, useApp } from '../lib/engine';
 import { ConversationPicker, Modal } from './Pickers';
 import { Avatar, Group, Page, Row } from './kit';
 import { IconPlus, IconSearch, IconUsers } from './icons';
@@ -109,9 +109,9 @@ export function GroupInfo({ peer, onClose }: { peer: string; onClose: () => void
             <ul className="space-y-1">
               {conv.members?.map((m) => (
                 <li key={m.userId} className="flex items-center gap-2 text-sm">
-                  <Avatar name={m.displayName ?? '?'} size={28} userId={m.userId} />
+                  <Avatar name={memberName(peer, m.userId) || '?'} size={28} userId={m.userId} />
                   <span className="flex-1 truncate">
-                    {m.userId === me ? 'You' : (m.displayName ?? 'CONNECT user')}
+                    {m.userId === me ? 'You' : memberName(peer, m.userId)}
                     {m.role === 'admin' && <span className="ml-1 text-xs muted">admin</span>}
                   </span>
                   {amAdmin && m.userId !== me && (
@@ -150,7 +150,7 @@ export function Contacts({ onOpen }: { onOpen: () => void }) {
   const conversations = useApp((s) => s.conversations);
   const [q, setQ] = useState('');
   const [newGroup, setNewGroup] = useState(false);
-  const people = conversations.filter((c) => !c.isGroup && !c.hidden && c.name.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
+  const people = conversations.filter((c) => !c.isGroup && !c.hidden && (c.name + ' ' + (c.realName ?? '')).toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
   const groups = conversations.filter((c) => c.isGroup && !c.left && !c.hidden && c.name.toLowerCase().includes(q.toLowerCase()));
   const open = async (peer: string) => {
     await actions.openChat(peer);

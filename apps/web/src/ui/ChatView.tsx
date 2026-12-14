@@ -48,6 +48,7 @@ export function ChatView({ peer }: { peer: string }) {
   const [replyTo, setReplyTo] = useState<LocalMessage | null>(null);
   const [editing, setEditing] = useState<LocalMessage | null>(null);
   const [menu, setMenu] = useState(false);
+  const [nicknaming, setNicknaming] = useState(false);
   const [wallpaperOpen, setWallpaperOpen] = useState(false);
   const wall = useChatWallpaper(peer);
   const [search, setSearch] = useState('');
@@ -210,11 +211,13 @@ export function ChatView({ peer }: { peer: string }) {
           <IconMoreV width={22} height={22} />
         </button>
       </header>
+      {nicknaming && <NicknameSheet peer={peer} nickname={conv.nickname ?? ''} realName={conv.realName ?? conv.name} onClose={() => setNicknaming(false)} />}
       {menu && (
         <Sheet title={conv.name} onClose={() => setMenu(false)}>
           <div className="mb-5 flex flex-col items-center">
             <Avatar name={conv.name} size={84} userId={isGroup ? undefined : peer} />
             <div className="mt-3 text-[20px] font-semibold tracking-tight">{conv.name}</div>
+            {conv.realName && <div className="text-[13.5px] muted">~{conv.realName}</div>}
             <div className="text-[14px] muted">{isGroup ? `${conv.members?.length ?? 0} members` : conv.phone ?? lastSeenLabel(presence[peer])}</div>
             {!conv.left && (
               <div className="mt-4 grid w-full grid-cols-3 gap-2">
@@ -234,6 +237,16 @@ export function ChatView({ peer }: { peer: string }) {
           <Group>
             <Row icon={<IconImage width={17} height={17} />} title="Wallpaper" detail="Presets or your own photo · syncs to your devices" chevron onClick={() => (setWallpaperOpen(true), setMenu(false))} />
             {isGroup && <Row icon={<IconUsers width={17} height={17} />} tint="#0a84ff" title="Group info & members" onClick={() => (setInfo(true), setMenu(false))} />}
+            {!isGroup && (
+              <Row
+                icon={<IconEdit width={17} height={17} />}
+                tint="#bf5af2"
+                title={conv.nickname ? 'Change nickname' : 'Add nickname'}
+                detail={conv.nickname ? `Only you see "${conv.nickname}"` : 'A name only you will see'}
+                chevron
+                onClick={() => (setNicknaming(true), setMenu(false))}
+              />
+            )}
             {!conv.left && <Row icon={<IconUser width={17} height={17} />} tint="#34c759" title="Share a contact" onClick={() => (setSharing(true), setMenu(false))} />}
             <Row icon={conv.muted ? <IconBell width={17} height={17} /> : <IconBellOff width={17} height={17} />} title={conv.muted ? 'Unmute' : 'Mute'} detail={conv.muted ? undefined : 'No sounds or notifications on this device'} onClick={() => actions.setMuted(peer, !conv.muted)} />
             <Row icon={<IconPin width={17} height={17} />} tint="#ff9f0a" title={conv.pinned ? 'Unpin chat' : 'Pin chat'} onClick={() => (actions.setFlags(peer, { pinned: !conv.pinned }), setMenu(false))} />
@@ -713,6 +726,38 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
         </div>
       </div>
     </div>
+  );
+}
+
+/** A private nickname for a contact: shown instead of their name everywhere in your app, on all your devices. */
+function NicknameSheet({ peer, nickname, realName, onClose }: { peer: string; nickname: string; realName: string; onClose: () => void }) {
+  const [value, setValue] = useState(nickname);
+  const save = (v: string) =>
+    void actions
+      .setNickname(peer, v)
+      .then(() => (notify(v.trim() ? `Saved. ${realName} will appear as "${v.trim()}" for you.` : 'Nickname removed.'), onClose()))
+      .catch((e) => notify(errorText(e), 'error'));
+  return (
+    <Sheet title={nickname ? 'Change nickname' : 'Add nickname'} onClose={onClose}>
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save(value);
+        }}
+      >
+        <input className="input" autoFocus maxLength={64} placeholder={realName} value={value} onChange={(e) => setValue(e.target.value)} aria-label="Nickname" />
+        <p className="px-1 text-[13px] muted">Only you see this name, on all your devices. {realName} isn't told and still sees their own name.</p>
+        <button className="btn-primary w-full" disabled={value.trim() === nickname}>
+          Save
+        </button>
+        {nickname && (
+          <button type="button" className="w-full rounded-full py-2.5 text-[15px] font-semibold text-[#ef4444] transition hover:bg-[#ef4444]/10" onClick={() => save('')}>
+            Remove nickname
+          </button>
+        )}
+      </form>
+    </Sheet>
   );
 }
 

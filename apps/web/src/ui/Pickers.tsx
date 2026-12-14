@@ -23,7 +23,7 @@ export function ConversationPicker({
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const list = conversations.filter((c) => !c.hidden && !c.left && filter(c) && c.name.toLowerCase().includes(q.toLowerCase()));
+  const list = conversations.filter((c) => !c.hidden && !c.left && filter(c) && (c.name + ' ' + (c.realName ?? '')).toLowerCase().includes(q.toLowerCase()));
   const choose = async (peers: string[]) => {
     setBusy(true);
     try {

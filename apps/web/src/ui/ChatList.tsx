@@ -52,7 +52,7 @@ export function ChatList() {
     return true;
   });
   const q = query.trim().toLowerCase();
-  const shown = q ? list.filter((c) => c.name.toLowerCase().includes(q) || c.phone?.includes(q) || c.lastPreview.toLowerCase().includes(q)) : list;
+  const shown = q ? list.filter((c) => c.name.toLowerCase().includes(q) || c.realName?.toLowerCase().includes(q) || c.phone?.includes(q) || c.lastPreview.toLowerCase().includes(q)) : list;
   const archivedCount = conversations.filter((c) => c.archived && !c.hidden).length;
 
   async function openHidden() {

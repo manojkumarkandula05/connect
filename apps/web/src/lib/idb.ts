@@ -66,6 +66,10 @@ export interface Conversation {
   members?: GroupMember[];
   /** We were removed from (or left) this group. */
   left?: boolean;
+  /** Private nickname, seen only by this user (synced to their own devices). Shown instead of `name`. */
+  nickname?: string;
+  /** In memory only: the contact's own name when a nickname is shown in `name`. */
+  realName?: string;
   /** User-chosen category for filtering. */
   category?: string;
   /** No sound or notification on this device (SOS still alerts). */

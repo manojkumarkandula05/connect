@@ -140,7 +140,8 @@ export function errorText(e: unknown) {
 // ---------------- persistence helpers ----------------
 
 async function loadConversations() {
-  const all = await (await db()).getAll('conversations');
+  // A nickname replaces the contact's name everywhere in the app; the real name stays in realName.
+  const all = (await (await db()).getAll('conversations')).map((c) => (c.nickname ? { ...c, realName: c.name, name: c.nickname } : c));
   set({ conversations: all.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastMessageAt - a.lastMessageAt) });
 }
 
@@ -195,7 +196,8 @@ export function memberName(peer: string, userId?: string) {
   if (!userId) return '';
   if (userId === get().me?.id) return 'You';
   const conv = get().conversations.find((c) => c.peer === peer);
-  return conv?.members?.find((m) => m.userId === userId)?.displayName ?? get().conversations.find((c) => c.peer === userId)?.name ?? 'Member';
+  const own = get().conversations.find((c) => c.peer === userId);
+  return own?.nickname || (conv?.members?.find((m) => m.userId === userId)?.displayName ?? own?.name ?? 'Member');
 }
 
 async function getMessage(id: string) {
@@ -455,8 +457,9 @@ async function onContent(rc: ReceivedContent) {
     case 'sync': {
       if (rc.fromUserId !== me) return; // sync is only accepted from our own devices
       if (c.conversation) {
-        const { with: peer, wallpaper, ...flags } = c.conversation;
+        const { with: peer, wallpaper, nickname, ...flags } = c.conversation;
         if (Object.keys(flags).length) await upsertConversation(peer, flags);
+        if (nickname !== undefined) await upsertConversation(peer, { nickname: nickname?.trim() || undefined });
         if (wallpaper !== undefined) await receiveWallpaper(peer, wallpaper);
       }
       if (c.prefs) {
@@ -858,6 +861,13 @@ export const actions = {
   async makeGroupAdmin(id: string, userId: string) {
     const g = await client.makeGroupAdmin(id, userId);
     await upsertConversation(id, { members: g.members });
+  },
+
+  /** Sets (or with an empty string removes) a private nickname for a contact, on all of this user's devices. */
+  async setNickname(peer: string, nickname: string) {
+    const n = nickname.trim().slice(0, 64);
+    await upsertConversation(peer, { nickname: n || undefined });
+    await syncToOwnDevices({ conversation: { with: peer, nickname: n || null } });
   },
 
   async setCategory(peer: string, category: string) {
@@ -1382,7 +1392,12 @@ async function mergeHistory(conversations: Conversation[], messages: LocalMessag
     if (!c?.peer) continue;
     const mine = await d.get('conversations', c.peer);
     if (!mine) await d.put('conversations', { ...c, unread: 0 });
-    else if ((c.lastMessageAt ?? 0) > (mine.lastMessageAt ?? 0)) await d.put('conversations', { ...mine, lastMessageAt: c.lastMessageAt, lastPreview: c.lastPreview });
+    else {
+      const next = { ...mine };
+      if ((c.lastMessageAt ?? 0) > (mine.lastMessageAt ?? 0)) Object.assign(next, { lastMessageAt: c.lastMessageAt, lastPreview: c.lastPreview });
+      if (c.nickname && !mine.nickname) next.nickname = c.nickname;
+      await d.put('conversations', next);
+    }
   }
   await loadConversations();
   return added;

@@ -32,13 +32,10 @@ export function Avatar({ name, size = 44, ring, online, userId }: { name: string
   useEffect(() => {
     if (userId) ensureAvatar(userId);
   }, [userId]);
-  const initials = name
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((p) => p[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
+  // First letter of up to two words; whole characters, so an emoji in a name is never cut in half.
+  const words = name.split(/\s+/).filter(Boolean);
+  const lettered = words.map((p) => Array.from(p).find((ch) => /[\p{L}\p{N}]/u.test(ch))).filter(Boolean) as string[];
+  const initials = (lettered.length ? lettered : words.map((p) => Array.from(p)[0]!)).slice(0, 2).join('').toUpperCase();
   const [bg, fg] = TINTS[hash(name) % TINTS.length]!;
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }} aria-hidden>
