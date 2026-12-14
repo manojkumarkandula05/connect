@@ -79,7 +79,8 @@ export class PushService {
    * Wakes the given devices. Every subscribed device gets the push, even when the user is
    * connected elsewhere (a laptop being open must not silence the phone); the app's service
    * worker hides it while CONNECT is on screen. The payload says only "new message"
-   * (or "emergency"): never the sender or content. At most one push per device per 30 seconds.
+   * (or "emergency"): never the sender or content. Every message gets its own push (so its own sound);
+   * a flood guard caps it at 40 a minute per device.
    */
   async wake(deviceIds: string[], emergency = false, type?: 'test') {
     if (!this.sender || !deviceIds.length) return;
@@ -89,7 +90,7 @@ export class PushService {
         [deviceIds],
       );
       for (const r of rows) {
-        if (!emergency && !type && (await this.kv.incr(`push:${r.device_id}`, 30)).count > 1) continue;
+        if (!emergency && !type && (await this.kv.incr(`push:${r.device_id}`, 60)).count > 40) continue;
         const result = await this.sender.send(r, JSON.stringify({ type: type ?? (emergency ? 'emergency' : 'message') })).catch((e: Error) => {
           this.log.warn(`Push failed: ${e.message}`);
           return 'error' as const;

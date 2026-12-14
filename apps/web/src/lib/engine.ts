@@ -295,21 +295,41 @@ async function sendTo(peer: string, content: Content, opts: SendOptions = {}) {
 /** Who wrote a message: the group member, or the 1:1 peer. */
 const authorOf = (m: LocalMessage) => (m.fromMe ? get().me?.id : (m.from ?? m.peer));
 
+// One audio context for the app's sounds. Browsers keep audio muted until the person has tapped
+// or typed on the page, so it is created (or woken) on the first interaction and reused.
+let audio: AudioContext | null = null;
+function unlockAudio() {
+  try {
+    audio ??= new AudioContext();
+    if (audio.state === 'suspended') void audio.resume();
+  } catch {
+    /* audio unavailable */
+  }
+}
+if (typeof window !== 'undefined') for (const ev of ['pointerdown', 'keydown', 'touchend'] as const) window.addEventListener(ev, unlockAudio, { capture: true, passive: true });
+
+/** The message chime, played while CONNECT is open (when it is closed or hidden, the notification makes the sound). */
 function playTone() {
   if (!get().prefs.sounds) return;
   try {
-    const ctx = new AudioContext();
+    unlockAudio();
+    const ctx = audio!;
+    const t0 = ctx.currentTime + 0.01;
     const g = ctx.createGain();
-    g.gain.value = 0.06;
     g.connect(ctx.destination);
-    [880, 1320].forEach((f, i) => {
+    g.gain.setValueAtTime(0.0001, t0);
+    [988, 1319].forEach((f, i) => {
       const o = ctx.createOscillator();
+      o.type = 'sine';
       o.frequency.value = f;
       o.connect(g);
-      o.start(ctx.currentTime + i * 0.12);
-      o.stop(ctx.currentTime + i * 0.12 + 0.1);
+      const at = t0 + i * 0.13;
+      g.gain.exponentialRampToValueAtTime(0.22, at + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.12);
+      o.start(at);
+      o.stop(at + 0.13);
     });
-    setTimeout(() => void ctx.close(), 600);
+    navigator.vibrate?.(60);
   } catch {
     /* audio unavailable */
   }
@@ -403,7 +423,7 @@ async function onContent(rc: ReceivedContent) {
       if (m.attachment && !m.viewOnce && shouldAutoDownload(m.attachment)) void actions.download(m.id);
       if (!rc.fromMe) {
         if (visible) void client.sendReceipt(rc.fromUserId, [m.id], 'read');
-        else if (c.t === 'sos' || !get().conversations.find((x) => x.peer === rc.peerUserId)?.muted) playTone();
+        else if (document.visibilityState === 'visible' && (c.t === 'sos' || !get().conversations.find((x) => x.peer === rc.peerUserId)?.muted)) playTone();
         showNotification(rc.peerUserId, m);
       }
       return;
@@ -512,8 +532,18 @@ function showNotification(peer: string, m: LocalMessage) {
   const secure = !prefs.notificationPreviews || conv?.hidden;
   const title = m.kind === 'sos' ? 'Emergency message' : secure ? 'CONNECT' : (conv?.name ?? 'New message');
   const body = m.kind === 'sos' && !conv?.hidden ? `${conv?.name ?? 'Someone'} sent an SOS` : secure ? 'New message' : preview(m).slice(0, 120);
-  // Same tag as the service worker's push notification, so one replaces the other instead of doubling up.
-  const opts: NotificationOptions = { body, tag: m.kind === 'sos' ? 'connect-sos' : 'connect', icon: '/pwa-192x192.png', badge: '/pwa-64x64.png', data: { peer } };
+  // Same tag as the service worker's push notification, so one replaces the other instead of doubling up;
+  // `page` tells the service worker this message was already announced (with sound) by the open app.
+  const opts = {
+    body,
+    tag: m.kind === 'sos' ? 'connect-sos' : 'connect',
+    renotify: true,
+    silent: false,
+    vibrate: m.kind === 'sos' ? [400, 150, 400, 150, 400] : [180, 90, 180],
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-64x64.png',
+    data: { peer, page: true, at: Date.now() },
+  } as NotificationOptions;
   // Android and installed apps only allow notifications through the service worker.
   void (async () => {
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;

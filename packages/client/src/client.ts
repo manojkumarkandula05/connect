@@ -51,13 +51,37 @@ export interface ReceivedContent {
   content: Content;
   messageId: string;
   serverTimestamp: number;
-  priority: 'normal' | 'emergency';
+  priority: 'normal' | 'emergency' | 'silent';
+}
+
+/**
+ * Whether the recipient's phone should ring for this content. Things a person sent (a message, photo,
+ * reaction, call, SOS, game challenge) notify; background traffic (edits, deletes, read/sync updates,
+ * call set-up, live game moves, live SOS location) is 'silent' so it never causes a push.
+ */
+export function notifyPriority(content: Content): 'normal' | 'silent' {
+  switch (content.t) {
+    case 'text':
+    case 'attachment':
+    case 'contact':
+    case 'reaction':
+    case 'sos':
+      return 'normal';
+    case 'call':
+      return content.action === 'offer' ? 'normal' : 'silent';
+    case 'groupcall':
+      return content.action === 'start' ? 'normal' : 'silent';
+    case 'game':
+      return content.action === 'invite' ? 'normal' : 'silent';
+    default:
+      return 'silent';
+  }
 }
 
 export type OutboxStatus = 'pending' | 'sending' | 'sent' | 'failed';
 
 export interface SendOptions {
-  priority?: 'normal' | 'emergency';
+  priority?: 'normal' | 'emergency' | 'silent';
   /** Deliver to the recipient(s) at this time (ms epoch). */
   deliverAt?: number;
   /** Drop if undelivered after this many seconds (call signalling). */
@@ -72,7 +96,7 @@ export interface OutboxItem {
   deliverAt?: number;
   ttlSec?: number;
   content: Content;
-  priority: 'normal' | 'emergency';
+  priority: 'normal' | 'emergency' | 'silent';
   attempts: number;
   status: OutboxStatus;
   lastError?: string;
@@ -425,13 +449,13 @@ export class ConnectClient extends Emitter<Events> {
   // ---------------- Send ----------------
 
   /** Queues content for end-to-end encrypted delivery; survives restarts and reconnects. */
-  async send(toUserId: string, content: Content, opts: SendOptions | 'normal' | 'emergency' = {}) {
+  async send(toUserId: string, content: Content, opts: SendOptions | 'normal' | 'emergency' | 'silent' = {}) {
     const o: SendOptions = typeof opts === 'string' ? { priority: opts } : opts;
     const item: OutboxItem = {
       messageId: content.id,
       toUserId,
       content,
-      priority: o.priority ?? 'normal',
+      priority: o.priority ?? notifyPriority(content),
       deliverAt: o.deliverAt,
       ttlSec: o.ttlSec,
       attempts: 0,
@@ -449,7 +473,7 @@ export class ConnectClient extends Emitter<Events> {
       toUserId: groupId,
       groupId,
       content,
-      priority: opts.priority ?? 'normal',
+      priority: opts.priority ?? notifyPriority(content),
       deliverAt: opts.deliverAt,
       ttlSec: opts.ttlSec,
       attempts: 0,

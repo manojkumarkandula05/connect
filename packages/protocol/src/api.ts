@@ -184,8 +184,8 @@ export const SendMessageSchema = z.object({
   groupId: z.string().uuid().optional(),
   /** One envelope per device of the recipient AND per other device of the sender. */
   envelopes: z.array(EnvelopeSchema).min(1).max(64),
-  /** Hint only (for push priority); content type is inside the ciphertext. */
-  priority: z.enum(['normal', 'emergency']).default('normal'),
+  /** Hint only (for push): 'silent' never notifies (receipts, edits, game moves, call setup); content type is inside the ciphertext. */
+  priority: z.enum(['normal', 'emergency', 'silent']).default('normal'),
   /** Scheduled delivery (ms epoch, up to 1 year ahead). Copies to the sender's own devices are delivered at once. */
   deliverAt: z.number().int().positive().optional(),
   /** Short-lived traffic (e.g. call signalling) is dropped if undelivered after this many seconds. */
@@ -200,7 +200,7 @@ export interface IncomingEnvelope {
   senderDeviceId: string;
   type: 1 | 3;
   body: string;
-  priority: 'normal' | 'emergency';
+  priority: 'normal' | 'emergency' | 'silent';
   serverTimestamp: number;
 }
 

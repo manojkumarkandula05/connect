@@ -4,7 +4,12 @@ import { client } from './engine';
 export async function registerServiceWorker() {
   if (!('serviceWorker' in navigator) || import.meta.env.DEV) return null;
   try {
-    return await navigator.serviceWorker.register('/sw.js');
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    // Look for a new version whenever the app comes back on screen (and hourly while it stays open).
+    const check = () => void reg.update().catch(() => undefined);
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check());
+    setInterval(check, 60 * 60 * 1000);
+    return reg;
   } catch {
     return null;
   }

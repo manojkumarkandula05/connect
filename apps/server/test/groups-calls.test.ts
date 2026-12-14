@@ -162,19 +162,21 @@ describe('web push', () => {
       await waitFor(() => sent.length === 1);
       expect(sent[0]).toEqual({ endpoint, payload: JSON.stringify({ type: 'message' }) });
 
-      // Throttled: a second message within 30 s does not push again.
+      // Every message pushes (each one should ring), but background traffic such as an edit is silent.
       await alice.client.send(bob.result.user.id, text(alice.client, bob.result.user.id, 'again'));
+      await waitFor(() => sent.length === 2);
+      await alice.client.send(bob.result.user.id, { t: 'edit', id: alice.client.newId(), target: alice.client.newId(), body: 'fixed', sentAt: Date.now() });
       await waitFor(async () => (await alice.client.outbox()).length === 0);
       await new Promise((r) => setTimeout(r, 200));
-      expect(sent).toHaveLength(1);
+      expect(sent).toHaveLength(2);
 
       // Being connected (e.g. on a laptop) does not silence the subscribed device: emergencies
       // bypass the throttle and still push. Expired subscriptions are removed.
       await online(bob.client);
       gone = true;
       await alice.client.send(bob.result.user.id, { ...text(alice.client, bob.result.user.id, 'SOS'), t: 'sos' as const }, 'emergency');
-      await waitFor(() => sent.length === 2);
-      expect(sent[1]!.payload).toBe(JSON.stringify({ type: 'emergency' }));
+      await waitFor(() => sent.length === 3);
+      expect(sent[2]!.payload).toBe(JSON.stringify({ type: 'emergency' }));
       await waitFor(async () => (await ps.db.query('SELECT 1 FROM push_subscriptions')).rows.length === 0);
     } finally {
       await ps.close();

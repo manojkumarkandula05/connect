@@ -129,6 +129,9 @@ function serveWebApp(app: NestExpressApplication, dir: string) {
   app.use((req: Request, res: Response, next: NextFunction) => {
     if ((req.method !== 'GET' && req.method !== 'HEAD') || notWeb.test(req.path)) return next();
     res.setHeader('Cache-Control', 'no-store');
+    // A build file that no longer exists (an app still running an older version asks for it) must fail
+    // as "not found", not come back as the start page, so the app can notice and reload itself.
+    if (/^\/assets\//.test(req.path) || /\.(js|css|map|png|svg|ico|woff2?|webmanifest)$/.test(req.path)) return void res.status(404).type('text/plain').send('Not found');
     res.sendFile(join(dir, 'index.html'));
   });
 }

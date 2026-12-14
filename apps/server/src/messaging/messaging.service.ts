@@ -19,7 +19,7 @@ type EnvelopeRow = {
   sender_device_id: string;
   type: number;
   body: string;
-  priority: 'normal' | 'emergency';
+  priority: 'normal' | 'emergency' | 'silent';
   created_at: Date;
   recipient_device_id?: string;
 };
@@ -158,7 +158,7 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
     for (const row of inserted) if (!row.held) this.bus.toDevice(row.recipient_device_id, SOCKET_EVENTS.envelope, toIncoming(row));
     // Short-lived traffic other than calls (ttl) is not worth waking a device for; calls are.
     const wake = inserted.filter((r) => !r.held && r.sender_user_id !== required.get(r.recipient_device_id)).map((r) => r.recipient_device_id);
-    void this.push.wake(wake, msg.priority === 'emergency');
+    if (msg.priority !== 'silent') void this.push.wake(wake, msg.priority === 'emergency');
     return { ok: true, serverTimestamp: now.getTime() };
   }
 
@@ -179,7 +179,7 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
          RETURNING id, recipient_device_id, message_id, sender_user_id, sender_device_id, type, body, priority, created_at`,
       );
       for (const r of rows) this.bus.toDevice(r.recipient_device_id, SOCKET_EVENTS.envelope, toIncoming(r));
-      void this.push.wake(rows.map((r) => r.recipient_device_id));
+      void this.push.wake(rows.filter((r) => r.priority !== 'silent').map((r) => r.recipient_device_id));
     } catch (e) {
       this.log.error(`Scheduler failed: ${(e as Error).message}`);
     }

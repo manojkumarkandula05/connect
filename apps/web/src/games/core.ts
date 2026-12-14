@@ -55,7 +55,15 @@ export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.mi
 
 export function roundRect(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   g.beginPath();
-  g.roundRect(x, y, w, h, r);
+  // Older phone browsers (Android WebView before Chrome 99, iOS before 16) have no roundRect.
+  if (typeof g.roundRect === 'function') return void g.roundRect(x, y, w, h, r);
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
 }
 
 /** Text in the games' shared chunky style. */

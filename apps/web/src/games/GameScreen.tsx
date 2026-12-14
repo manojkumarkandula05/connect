@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { loadChunk } from '../lib/chunks';
 import { createPortal } from 'react-dom';
 import { client, useApp } from '../lib/engine';
 import { idbKV } from '../lib/idb';
@@ -8,16 +9,46 @@ import { resolveColor, type CreateGame, type Game, type Input, type Key, type Th
 import { IconX } from '../ui/icons';
 
 const LOADERS: Record<string, () => Promise<{ create: CreateGame }>> = {
-  hopquest: () => import('./hopquest'),
-  bunker: () => import('./bunker'),
-  stackfall: () => import('./stackfall'),
-  rebound: () => import('./rebound'),
-  serpent: () => import('./serpent'),
-  marbles: () => import('./marbles'),
-  skyline: () => import('./skyline'),
-  glowmaze: () => import('./glowmaze'),
+  hopquest: () => loadChunk(() => import('./hopquest')),
+  bunker: () => loadChunk(() => import('./bunker')),
+  stackfall: () => loadChunk(() => import('./stackfall')),
+  rebound: () => loadChunk(() => import('./rebound')),
+  serpent: () => loadChunk(() => import('./serpent')),
+  marbles: () => loadChunk(() => import('./marbles')),
+  skyline: () => loadChunk(() => import('./skyline')),
+  glowmaze: () => loadChunk(() => import('./glowmaze')),
 };
-const Sudoku = lazy(() => import('./Sudoku'));
+const Sudoku = lazy(() => loadChunk(() => import('./Sudoku')));
+
+/** Shown instead of a blank screen if a game can't load or stops with an error. */
+function GameError({ detail }: { detail?: string }) {
+  return (
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-8 text-center">
+      <div className="text-[16px] font-semibold">This game couldn’t start</div>
+      <div className="max-w-xs text-[13.5px] muted">Reload CONNECT to get the latest version, then open the game again.{detail ? ` (${detail})` : ''}</div>
+      <button className="btn-primary mt-1 !px-6" onClick={() => location.reload()}>
+        Reload
+      </button>
+    </div>
+  );
+}
+class GameBoundary extends Component<{ children: ReactNode }, { error?: string }> {
+  state: { error?: string } = {};
+  static getDerivedStateFromError(e: unknown) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+  render() {
+    return this.state.error ? <GameError detail={this.state.error} /> : this.props.children;
+  }
+}
+
+function Loading() {
+  return (
+    <div className="absolute inset-0 grid place-items-center">
+      <span className="h-6 w-6 animate-spin rounded-full border-2 border-accent/30 border-t-accent" aria-label="Loading game" />
+    </div>
+  );
+}
 
 export const bestKey = (id: string) => `games.best.${id}`;
 export async function getBest(id: string) {
@@ -104,11 +135,15 @@ export function GameScreen() {
 
       <div className="relative min-h-0 flex-1">
         {meta.id === 'sudoku' ? (
-          <Suspense fallback={null}>
-            <Sudoku key={`${open.seed}-${run}`} seed={open.seed} running={running} onScore={setScore} onOver={onOver} />
-          </Suspense>
+          <GameBoundary key={`${open.seed}-${run}`}>
+            <Suspense fallback={<Loading />}>
+              <Sudoku seed={open.seed} running={running} onScore={setScore} onOver={onOver} />
+            </Suspense>
+          </GameBoundary>
         ) : (
-          <CanvasGame key={`${open.id}-${open.seed}-${run}`} meta={meta} seed={open.seed} running={running} onScore={setScore} onOver={onOver} />
+          <GameBoundary key={`${open.id}-${open.seed}-${run}`}>
+            <CanvasGame meta={meta} seed={open.seed} running={running} onScore={setScore} onOver={onOver} />
+          </GameBoundary>
         )}
         {race && <RaceOverlay name={name} over={over} />}
         {!race && over && (
@@ -256,22 +291,35 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
   };
   const cb = useRef({ onScore, onOver });
   cb.current = { onScore, onOver };
+  const [status, setStatus] = useState<'loading' | 'ready' | { error: string }>('loading');
 
   // Load the game and run its loop.
   useEffect(() => {
     let raf = 0;
     let alive = true;
+    setStatus('loading');
+    const fail = (e: unknown) => alive && setStatus({ error: e instanceof Error ? e.message : String(e) });
     void LOADERS[meta.id]!().then(({ create }) => {
-      if (!alive) return;
+      if (!alive || !canvas.current) return;
       const theme: Theme = { accent: resolveColor('var(--accent)'), dark: document.documentElement.classList.contains('dark') };
       const g = create(seed, theme);
+      setStatus('ready');
       game.current = g;
       let last = performance.now();
       let lastScore = -1;
       let ended = false;
       const ctx = canvas.current!.getContext('2d')!;
       const frame = (t: number) => {
-        if (!alive) return;
+        if (!alive || !canvas.current) return;
+        try {
+          step(t);
+        } catch (e) {
+          console.error(e);
+          return fail(e); // stop the loop and say so, rather than freezing on a blank frame
+        }
+        raf = requestAnimationFrame(frame);
+      };
+      const step = (t: number) => {
         const dt = Math.min(0.05, (t - last) / 1000);
         last = t;
         if (runningRef.current && !g.over && document.visibilityState === 'visible') g.update(dt, input.current);
@@ -288,10 +336,9 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
           ended = true;
           cb.current.onOver(g.score);
         }
-        raf = requestAnimationFrame(frame);
       };
       raf = requestAnimationFrame(frame);
-    });
+    }).catch(fail);
     return () => {
       alive = false;
       cancelAnimationFrame(raf);
@@ -368,7 +415,9 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
 
   return (
     <div className="flex h-full flex-col">
-      <div ref={box} className="flex min-h-0 flex-1 items-center justify-center p-2">
+      <div ref={box} className="relative flex min-h-0 flex-1 items-center justify-center p-2">
+        {status === 'loading' && <Loading />}
+        {typeof status === 'object' && <GameError detail={status.error} />}
         <canvas
           ref={canvas}
           className="rounded-[14px] shadow-[0_10px_40px_-18px_rgba(0,0,0,0.5)]"

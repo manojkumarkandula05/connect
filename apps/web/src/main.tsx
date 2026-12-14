@@ -3,6 +3,12 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import { App } from './App';
 import { registerServiceWorker } from './lib/push';
+import { reloadForUpdate } from './lib/chunks';
+
+// A file of an older version went missing after an update: reload once to get the new one.
+window.addEventListener('vite:preloadError', (e) => {
+  if (reloadForUpdate()) e.preventDefault();
+});
 
 void registerServiceWorker();
 
