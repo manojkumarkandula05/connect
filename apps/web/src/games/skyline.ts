@@ -46,7 +46,7 @@ export const create: CreateGame = (seed, theme) => {
       cam += (target - cam) * Math.min(1, dt * 3);
       if (!falling && (input.pointer.tapped || input.pressed.has('a') || input.pressed.has('up'))) {
         const s = swing();
-        falling = { x: s.x, y: pivotY() + 70, vx: s.vx * 0.35, vy: 0, rot: 0, floor: hanging, miss: false };
+        falling = { x: s.x, y: pivotY() + 70, vx: s.vx * 0.12, vy: 0, rot: 0, floor: hanging, miss: false };
         hanging = newFloor(0);
       }
       if (!falling) return;
@@ -64,7 +64,7 @@ export const create: CreateGame = (seed, theme) => {
       const top = tower[tower.length - 1]!;
       if (falling.y + BH >= topY()) {
         const dx = falling.x - top.x;
-        if (Math.abs(dx) > BW * 0.62) {
+        if (Math.abs(dx) > BW * 0.72) {
           falling.miss = true;
           falling.vx = Math.sign(dx) * 90;
           lives--;

@@ -247,7 +247,13 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
   const runningRef = useRef(running);
   runningRef.current = running;
   const [scale, setScale] = useState(1);
-  const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+  // On-screen controls for everyone (mouse or touch). They hide once you use the keyboard, and come back if you click them.
+  const [keyboard, setKeyboard] = useState(() => localStorage.getItem('games.keyboard') === '1');
+  const useKeyboard = (on: boolean) => {
+    if (on === keyboard) return;
+    setKeyboard(on);
+    localStorage.setItem('games.keyboard', on ? '1' : '0');
+  };
   const cb = useRef({ onScore, onOver });
   cb.current = { onScore, onOver };
 
@@ -314,6 +320,7 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
       const k = KEYMAP[e.key];
       if (!k || (e.target as HTMLElement)?.tagName === 'INPUT') return;
       e.preventDefault();
+      useKeyboard(true);
       if (!input.current.held.has(k)) input.current.pressed.add(k);
       input.current.held.add(k);
     };
@@ -330,7 +337,7 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, []);
+  }, [keyboard]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toGame = (e: React.PointerEvent) => {
     const r = canvas.current!.getBoundingClientRect();
@@ -384,7 +391,12 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
           }}
         />
       </div>
-      {touch && meta.controls === 'dpad' && (
+      {meta.controls === 'dpad' && keyboard && (
+        <button className="mx-auto mb-3 shrink-0 rounded-full px-3 py-1 text-[12px] muted hover:bg-black/[0.05] dark:hover:bg-white/[0.06]" onClick={() => useKeyboard(false)}>
+          Arrow keys to move · Space = A · X = B · show buttons
+        </button>
+      )}
+      {meta.controls === 'dpad' && !keyboard && (
         <div className="flex shrink-0 items-center justify-between px-6 pb-4 pt-1">
           <div className="grid grid-cols-3 grid-rows-3 gap-1.5" style={{ width: 156, height: 156 }}>
             <span />
