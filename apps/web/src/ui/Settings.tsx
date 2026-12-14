@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { disablePush, enablePush, pushState, testPush, turnOnNotifications } from '../lib/push';
 import type { DeviceInfo } from '@connect/protocol';
-import { actions, client, errorText, notify, syncAppLock, useApp } from '../lib/engine';
+import { actions, client, errorText, notify, syncAppLock, syncHistoryWithOwnDevices, useApp } from '../lib/engine';
 import { biometricAvailable, disableBiometric, enableBiometric, getLock, removePin, setLockTimeout, setPin } from '../lib/applock';
 import { db } from '../lib/idb';
 import { formatBytes } from '../lib/media';
@@ -91,6 +91,7 @@ export function Settings() {
   const [phone, setPhone] = useState('');
   const [wallpaper, setWallpaper] = useState(false);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const historySyncing = useApp((st) => st.historySyncing);
   const [lock, setLock] = useState<{ timeoutSec: number; biometricId?: string } | undefined>();
   const [pin, setPinInput] = useState('');
   const [storage, setStorage] = useState<{ messages: number; usage?: number; media?: { bytes: number; count: number } }>({ messages: 0 });
@@ -286,7 +287,21 @@ export function Settings() {
         )}
       </Section>
 
-      <Section title="Linked devices" footer="Removing a device destroys its keys and any messages waiting for it.">
+      <Section title="Linked devices" footer="Sync sends this device's chats to your other devices and brings theirs here, end-to-end encrypted. Removing a device destroys its keys and any messages waiting for it.">
+        {devices.length > 1 && (
+          <Row
+            icon={ic(IconChat)}
+            tint="#30d158"
+            title="Sync chats with my other devices"
+            detail={historySyncing ? 'Syncing…' : 'Makes every device show the same chats'}
+            chevron
+            onClick={() =>
+              void syncHistoryWithOwnDevices()
+                .then((ok) => notify(ok ? 'Sync started. Your other devices will send their chats when they are online.' : 'No other device is signed in.'))
+                .catch((e) => notify(errorText(e), 'error'))
+            }
+          />
+        )}
         {devices.map((d) => (
           <Row key={d.id} icon={ic(IconDevices)} tint="#0a84ff" title={d.current ? `${d.name} · This device` : d.name} detail={`${d.platform} · linked ${new Date(d.createdAt).toLocaleDateString()}${d.lastSeenAt ? ` · active ${new Date(d.lastSeenAt).toLocaleDateString()}` : ''}`}>
             {!d.current && (

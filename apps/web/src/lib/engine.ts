@@ -76,6 +76,8 @@ interface State {
   hiddenUnlocked: boolean;
   outbox: OutboxItem[];
   lastSyncAt: number | null;
+  /** Chats are being merged in from another of the user's devices. */
+  historySyncing: boolean;
   prefs: Prefs;
   notice: { kind: 'info' | 'error'; text: string } | null;
   identityWarnings: Record<string, boolean>;
@@ -108,6 +110,7 @@ export const useApp = create<State>(() => ({
   hiddenUnlocked: false,
   outbox: [],
   lastSyncAt: null,
+  historySyncing: false,
   prefs: DEFAULT_PREFS,
   notice: null,
   identityWarnings: {},
@@ -462,6 +465,8 @@ async function onContent(rc: ReceivedContent) {
         await actions.setPrefs(patch as Partial<Prefs>, false);
       }
       if (c.read) await upsertConversation(c.read.with, { unread: 0 });
+      if (c.history && (!c.history.forDevice || c.history.forDevice === client.session?.deviceId)) await receiveHistory(c.history);
+      if (c.historyRequest && rc.fromDeviceId !== client.session?.deviceId) void sendHistory(rc.fromDeviceId).catch(() => undefined);
       if (c.appLock !== undefined) {
         await applySharedLock(c.appLock);
         if (!c.appLock) set({ locked: false, hiddenUnlocked: false });
@@ -621,6 +626,7 @@ export const actions = {
       try {
         const me = await client.me();
         set({ me, needsProfile: !me.displayName });
+        void syncHistoryOnce();
       } catch (e) {
         if (!(e instanceof ApiRequestError && e.status === 0)) notify(errorText(e), 'error');
       }
@@ -891,15 +897,8 @@ export const actions = {
     }
     if (data.app !== 'connect') throw new Error('This is not a CONNECT backup.');
     if (data.userId && data.userId !== get().me?.id) throw new Error('This backup belongs to a different account.');
+    const added = await mergeHistory(data.conversations, data.messages);
     const d = await db();
-    let added = 0;
-    for (const c of data.conversations) if (!(await d.get('conversations', c.peer))) await d.put('conversations', { ...c, unread: 0 });
-    for (const m of data.messages) {
-      if (await d.get('messages', m.id)) continue;
-      // Scheduled/pending state from the old device is not meaningful here.
-      await d.put('messages', { ...m, scheduledFor: undefined, status: m.status === 'pending' || m.status === 'sending' || m.status === 'failed' ? 'failed' : m.status });
-      added++;
-    }
     for (const [key, v] of Object.entries(data.media ?? {})) {
       if (await d.get('blobs', key)) continue;
       await d.put('blobs', new Blob([Uint8Array.from(atob(v.data), (ch) => ch.charCodeAt(0))], { type: v.type }), key);
@@ -1366,6 +1365,82 @@ export async function syncAppLock() {
   await syncToOwnDevices({ appLock: await sharedLock() });
 }
 
+/**
+ * Merges chats from another of the user's devices (or a backup) into this one. Messages this device
+ * already has are kept as they are; new ones are added, and each chat's last message is brought up to date.
+ */
+async function mergeHistory(conversations: Conversation[], messages: LocalMessage[]) {
+  const d = await db();
+  let added = 0;
+  for (const m of messages) {
+    if (!m?.id || (await d.get('messages', m.id))) continue;
+    // Scheduled/pending state from the other device is not meaningful here.
+    await d.put('messages', { ...m, pendingAttachment: undefined, scheduledFor: undefined, status: m.status === 'pending' || m.status === 'sending' || m.status === 'failed' ? 'failed' : m.status });
+    added++;
+  }
+  for (const c of conversations) {
+    if (!c?.peer) continue;
+    const mine = await d.get('conversations', c.peer);
+    if (!mine) await d.put('conversations', { ...c, unread: 0 });
+    else if ((c.lastMessageAt ?? 0) > (mine.lastMessageAt ?? 0)) await d.put('conversations', { ...mine, lastMessageAt: c.lastMessageAt, lastPreview: c.lastPreview });
+  }
+  await loadConversations();
+  return added;
+}
+
+type HistoryKey = NonNullable<Extract<Content, { t: 'sync' }>['history']>;
+
+/** This device's chats, compressed, encrypted and uploaded; returns the key for the other devices. */
+async function uploadHistory(): Promise<HistoryKey | null> {
+  const d = await db();
+  const conversations = await d.getAll('conversations');
+  const messages = (await d.getAll('messages')).filter((m) => !m.scheduledFor).map((m) => ({ ...m, pendingAttachment: undefined }));
+  if (!messages.length && !conversations.length) return null;
+  const json = new Blob([JSON.stringify({ v: 1, conversations, messages })]);
+  const gz = new Uint8Array(await new Response(json.stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  const k = await uploadMedia(client, gz);
+  return { mediaId: k.mediaId, key: k.key, header: k.header, sha256: k.sha256, size: k.size, chunkSize: k.chunkSize, chunkCount: k.chunkCount };
+}
+
+/** Answers another own device's request with this device's chats. */
+async function sendHistory(forDevice: string) {
+  const h = await uploadHistory();
+  if (h) await syncToOwnDevices({ history: { ...h, forDevice } });
+}
+
+async function receiveHistory(h: HistoryKey) {
+  try {
+    set({ historySyncing: true });
+    const gz = await downloadMedia(client, h);
+    const json = await new Response(new Blob([gz as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    const data = JSON.parse(json) as { v: number; conversations?: Conversation[]; messages?: LocalMessage[] };
+    const added = await mergeHistory(data.conversations ?? [], data.messages ?? []);
+    if (added) notify(`Chats synced from your other device (${added} ${added === 1 ? 'message' : 'messages'}).`);
+  } catch (e) {
+    notify(`Could not sync chats from your other device: ${errorText(e)}`, 'error');
+  } finally {
+    set({ historySyncing: false });
+  }
+}
+
+/**
+ * Makes every device of this account show the same chats: sends this device's chats to the others
+ * and asks them for theirs. Runs once on each device automatically, and from Settings on demand.
+ */
+export async function syncHistoryWithOwnDevices() {
+  const others = (await client.devices()).filter((dv) => !dv.current);
+  if (!others.length) return false;
+  const h = await uploadHistory();
+  await syncToOwnDevices({ historyRequest: true, ...(h ? { history: h } : {}) });
+  await idbKV.set('historySynced', Date.now());
+  return true;
+}
+
+async function syncHistoryOnce() {
+  if (await idbKV.get('historySynced')) return;
+  await syncHistoryWithOwnDevices().catch(() => undefined);
+}
+
 async function syncToOwnDevices(payload: Omit<Extract<Content, { t: 'sync' }>, 't' | 'id' | 'sentAt'>) {
   const me = get().me?.id;
   if (!me) return;
@@ -1382,6 +1457,7 @@ async function signedIn(r: AuthResult) {
   client.connect();
   const me = await client.me();
   set({ me });
+  void syncHistoryOnce();
 }
 
 /** Which app this is, for the linked-devices list: the Windows/macOS desktop app, the Android/iOS app, or a browser. */

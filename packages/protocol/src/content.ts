@@ -164,6 +164,16 @@ export const ContentSchema = z.discriminatedUnion('t', [
       })
       .optional(),
     read: z.object({ with: z.string().uuid(), upTo: z.number() }).optional(),
+    /**
+     * Chat history shared between the user's own devices, so every device shows the same chats.
+     * The history is encrypted and uploaded like an attachment; only its key travels here, inside Signal.
+     * forDevice limits it to the device that asked; without it every other own device merges it.
+     */
+    history: AttachmentSchema.pick({ mediaId: true, key: true, header: true, sha256: true, size: true, chunkSize: true, chunkCount: true })
+      .extend({ forDevice: z.string().uuid().optional() })
+      .optional(),
+    /** Asks the user's other devices to send their chat history back (answered with `history`). */
+    historyRequest: z.boolean().optional(),
     /** Device-independent preferences (theme, notification and media settings). */
     prefs: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
     /**

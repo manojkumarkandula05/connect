@@ -54,6 +54,7 @@ export function ChatView({ peer }: { peer: string }) {
   const [showSearch, setShowSearch] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [recording, setRecording] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [scheduleAt, setScheduleAt] = useState<number | null>(null);
@@ -104,6 +105,23 @@ export function ChatView({ peer }: { peer: string }) {
     // Braces matter: newer browsers return a Promise from scrollIntoView, which React would treat as a cleanup.
     void endRef.current?.scrollIntoView({ block: 'end' });
   }, [messages.length]);
+  useEffect(() => {
+    // When the keyboard opens (the visible area shrinks), keep the newest message in view if it was in view, like WhatsApp.
+    const list = endRef.current?.parentElement;
+    const vv = window.visualViewport;
+    if (!list || !vv) return;
+    let wasAtBottom = true;
+    const onScroll = () => (wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80);
+    const onResize = () => {
+      if (wasAtBottom) requestAnimationFrame(() => (list.scrollTop = list.scrollHeight));
+    };
+    list.addEventListener('scroll', onScroll, { passive: true });
+    vv.addEventListener('resize', onResize);
+    return () => {
+      list.removeEventListener('scroll', onScroll);
+      vv.removeEventListener('resize', onResize);
+    };
+  }, [peer]);
   useEffect(() => {
     // Draft persistence (debounced).
     const t = setTimeout(() => {
@@ -378,7 +396,10 @@ export function ChatView({ peer }: { peer: string }) {
           className="flex items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
+            // Keep the keyboard open after sending, like WhatsApp: the cursor stays in the message box.
+            const typing = document.activeElement === inputRef.current;
             void submit();
+            if (typing) inputRef.current?.focus();
           }}
         >
           <input
@@ -396,6 +417,7 @@ export function ChatView({ peer }: { peer: string }) {
               <IconPlus width={22} height={22} />
             </button>
             <textarea
+              ref={inputRef}
               onPaste={(e) => {
                 const files = Array.from(e.clipboardData.files);
                 if (files.length) {
@@ -409,9 +431,9 @@ export function ChatView({ peer }: { peer: string }) {
               value={text}
               onChange={(e) => onType(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  void submit();
+                  e.currentTarget.form?.requestSubmit();
                 }
               }}
             />
@@ -421,7 +443,14 @@ export function ChatView({ peer }: { peer: string }) {
               </button>
             )}
             {text.trim() || editing ? (
-              <button className="flex h-11 w-11 shrink-0 animate-pop items-center justify-center rounded-full bg-accent text-white shadow-[0_6px_14px_-6px_var(--accent)] transition hover:brightness-105 active:scale-90 disabled:opacity-40" disabled={!text.trim()} aria-label="Send">
+              <button
+                className="flex h-11 w-11 shrink-0 animate-pop items-center justify-center rounded-full bg-accent text-white shadow-[0_6px_14px_-6px_var(--accent)] transition hover:brightness-105 active:scale-90 disabled:opacity-40"
+                disabled={!text.trim()}
+                aria-label="Send"
+                // Tapping Send must not take focus from the message box, or the phone closes the keyboard.
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+              >
                 <IconSend width={19} height={19} className="-ml-0.5 mt-0.5" />
               </button>
             ) : (
