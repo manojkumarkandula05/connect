@@ -20,7 +20,9 @@ const schema = z
       .default('false')
       .transform((v) => v === 'true'),
     /** Sign-in email delivery: "console" prints codes to the log (development only); "smtp" sends real email. */
-    MAIL_PROVIDER: z.enum(['console', 'smtp']).default('console'),
+    /** console: dev only. smtp: any SMTP server. brevo: Brevo's HTTPS API, for hosts that block SMTP ports (Render free). */
+    MAIL_PROVIDER: z.enum(['console', 'smtp', 'brevo']).default('console'),
+    BREVO_API_KEY: z.string().optional(),
     SMTP_HOST: z.string().optional(),
     SMTP_PORT: z.coerce.number().int().positive().default(587),
     /** true for port 465 (implicit TLS); false for 587 (STARTTLS). */
@@ -83,6 +85,7 @@ const schema = z
     if (c.TURN_URLS && !c.TURN_SECRET) ctx.addIssue({ code: 'custom', message: 'TURN_URLS requires TURN_SECRET' });
     if (c.MEDIA_STORE === 's3' && !c.S3_BUCKET) ctx.addIssue({ code: 'custom', message: 'MEDIA_STORE=s3 requires S3_BUCKET' });
     if (c.MEDIA_STORE === 's3' && c.S3_ENDPOINT && !(c.S3_ACCESS_KEY_ID && c.S3_SECRET_ACCESS_KEY)) ctx.addIssue({ code: 'custom', message: 'A custom S3_ENDPOINT needs S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY' });
+    if (c.MAIL_PROVIDER === 'brevo' && !c.BREVO_API_KEY) ctx.addIssue({ code: 'custom', message: 'MAIL_PROVIDER=brevo requires BREVO_API_KEY' });
     if (c.MAIL_PROVIDER === 'smtp' && !c.SMTP_HOST) ctx.addIssue({ code: 'custom', message: 'MAIL_PROVIDER=smtp requires SMTP_HOST (plus SMTP_USER / SMTP_PASS for most providers)' });
   });
 

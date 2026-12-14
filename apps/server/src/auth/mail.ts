@@ -58,6 +58,10 @@ export class SmtpMailProvider implements MailProvider {
         port: cfg.SMTP_PORT,
         secure: cfg.SMTP_SECURE,
         auth: cfg.SMTP_USER ? { user: cfg.SMTP_USER, pass: cfg.SMTP_PASS } : undefined,
+        // Fail fast instead of hanging the sign-up screen when a host blocks mail ports.
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 20_000,
       }),
     );
   }
@@ -77,6 +81,66 @@ export class SmtpMailProvider implements MailProvider {
   /** Used by `pnpm check:server`: connects and authenticates without sending anything. */
   async verify() {
     await (await this.transport).verify();
+  }
+}
+
+/** Splits `Name <address>` (or a bare address) for providers that want them separately. */
+export function parseFrom(from: string): { name?: string; email: string } {
+  const m = from.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+  return m ? { name: m[1] || undefined, email: m[2]!.trim() } : { email: from.trim() };
+}
+
+type Fetch = typeof fetch;
+
+/**
+ * Brevo transactional email over HTTPS (port 443). For hosts that block SMTP ports, such as
+ * Render's free plan. Free Brevo plan: 300 emails/day; MAIL_FROM must be a verified Brevo sender.
+ */
+export class BrevoMailProvider implements MailProvider {
+  readonly delivers = true;
+  static readonly API = 'https://api.brevo.com/v3';
+
+  constructor(
+    private cfg: Config,
+    private fetchFn: Fetch = fetch,
+  ) {}
+
+  private async call(path: string, init: RequestInit = {}) {
+    const res = await this.fetchFn(`${BrevoMailProvider.API}${path}`, {
+      ...init,
+      headers: { 'api-key': this.cfg.BREVO_API_KEY ?? '', accept: 'application/json', 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) throw new Error(`Brevo answered ${res.status}: ${typeof body.message === 'string' ? body.message : 'unknown error'}`);
+    return body;
+  }
+
+  private async send(to: string, m: { subject: string; text: string; html?: string }) {
+    await this.call('/smtp/email', {
+      method: 'POST',
+      body: JSON.stringify({ sender: parseFrom(this.cfg.MAIL_FROM), to: [{ email: to }], subject: m.subject, textContent: m.text, ...(m.html ? { htmlContent: m.html } : {}) }),
+    });
+  }
+
+  sendCode(to: string, code: string, purpose: CodePurpose) {
+    return this.send(to, codeEmail(code, purpose));
+  }
+
+  sendAlreadyRegistered(to: string) {
+    return this.send(to, ALREADY);
+  }
+
+  /** Used by `pnpm check:server`: checks the key and that MAIL_FROM is a verified sender, without sending. */
+  async verify(): Promise<{ senderVerified: boolean | null }> {
+    await this.call('/account');
+    const from = parseFrom(this.cfg.MAIL_FROM).email.toLowerCase();
+    try {
+      const { senders } = (await this.call('/senders')) as { senders?: { email: string; active: boolean }[] };
+      return { senderVerified: !!senders?.some((s) => s.email.toLowerCase() === from && s.active) };
+    } catch {
+      return { senderVerified: null };
+    }
   }
 }
 
@@ -102,5 +166,7 @@ export class ConsoleMailProvider implements MailProvider {
 }
 
 export function createMailProvider(cfg: Config): MailProvider {
-  return cfg.MAIL_PROVIDER === 'smtp' ? new SmtpMailProvider(cfg) : new ConsoleMailProvider();
+  if (cfg.MAIL_PROVIDER === 'smtp') return new SmtpMailProvider(cfg);
+  if (cfg.MAIL_PROVIDER === 'brevo') return new BrevoMailProvider(cfg);
+  return new ConsoleMailProvider();
 }

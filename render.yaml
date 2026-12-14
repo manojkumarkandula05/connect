@@ -27,18 +27,10 @@ services:
         generateValue: true
       - key: OTP_PEPPER
         generateValue: true
-      # Email (Gmail)
+      # Email: Render's free plan blocks SMTP ports (25, 465, 587), so codes go out over HTTPS via Brevo.
       - key: MAIL_PROVIDER
-        value: smtp
-      - key: SMTP_HOST
-        value: smtp.gmail.com
-      - key: SMTP_PORT
-        value: "587"
-      - key: SMTP_SECURE
-        value: "false"
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASS
+        value: brevo
+      - key: BREVO_API_KEY
         sync: false
       - key: MAIL_FROM
         sync: false

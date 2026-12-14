@@ -66,6 +66,16 @@ People sign up with **email + password**. CONNECT emails a 6-digit code to confi
    MAIL_FROM=CONNECT <no-reply@your-verified-domain>
    ```
 
+### Hosting on Render's free plan? Use Brevo's HTTPS API
+
+Render's free plan blocks the SMTP ports (25, 465, 587), so Gmail SMTP times out there. Use Brevo's API instead, which sends over HTTPS (free, 300 emails/day, no card):
+
+```ini
+MAIL_PROVIDER=brevo
+BREVO_API_KEY=<Brevo → Settings → SMTP & API → API Keys>
+MAIL_FROM=CONNECT <an address you verified in Brevo → Senders>
+```
+
 ### Then, for either option
 
 5. Restart the server (`Ctrl+C`, then `pnpm dev:server`) and run `pnpm check:server`. It logs in to the mail server without sending anything and should say "SMTP login … works".

@@ -3,7 +3,7 @@
  * for a fully working deployment. It never sends an email and never prints a secret.
  */
 import { loadConfig, type Config } from '../src/config';
-import { SmtpMailProvider } from '../src/auth/mail';
+import { BrevoMailProvider, SmtpMailProvider, parseFrom } from '../src/auth/mail';
 
 type Level = 'ok' | 'warn' | 'fail' | 'info';
 const results: { level: Level; area: string; text: string; fix?: string }[] = [];
@@ -52,6 +52,17 @@ async function checkMail(cfg: Config) {
       'No email provider: sign-up and sign-in codes are NOT emailed. They appear in the server log and, in development, on the sign-in screen.',
       'Set MAIL_PROVIDER=smtp plus SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and MAIL_FROM in apps/server/.env (free: a Gmail App Password, or Brevo). See docs/GO-LIVE.md step 1.',
     );
+    return;
+  }
+  if (cfg.MAIL_PROVIDER === 'brevo') {
+    try {
+      const { senderVerified } = await new BrevoMailProvider(cfg).verify();
+      add('ok', area, `Brevo API key works; codes are sent over HTTPS from ${cfg.MAIL_FROM}.`);
+      if (senderVerified === false)
+        add('fail', area, `${parseFrom(cfg.MAIL_FROM).email} is not a verified sender in Brevo, so emails will be refused.`, 'In Brevo: Settings → Senders, domains & dedicated IPs → Senders → Add a sender with this exact address, then click the link Brevo emails you.');
+    } catch (e) {
+      add('fail', area, `Brevo check failed: ${(e as Error).message}`, 'Create a new API key in Brevo (Settings → SMTP & API → API Keys) and set BREVO_API_KEY.');
+    }
     return;
   }
   // Logs in to the SMTP server without sending anything.
