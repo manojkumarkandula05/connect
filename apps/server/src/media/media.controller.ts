@@ -9,7 +9,7 @@ import { ApiError, ZodPipe, rateLimit } from '../common/http';
 import { EPHEMERAL, type EphemeralStore } from '../common/kv';
 import { Auth, AuthGuard } from '../auth/auth.guard';
 import type { AccessClaims } from '../auth/tokens';
-import { BLOB_STORE, type BlobStore } from './blob-store';
+import { BLOB_STORE, describeStorageError, type BlobStore } from './blob-store';
 
 const MAX_STORED_CHUNK = MEDIA_CHUNK_SIZE + MEDIA_CHUNK_OVERHEAD;
 
@@ -80,7 +80,12 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
       throw new ApiError(HttpStatus.CONFLICT, 'chunk_exists', 'A different chunk was already stored at this position.');
     }
     if (r.completed_at) throw new ApiError(HttpStatus.CONFLICT, 'already_completed', 'This upload is already complete.');
-    await this.blobs.put(`${id}/${index}`, data);
+    try {
+      await this.blobs.put(`${id}/${index}`, data);
+    } catch (e) {
+      this.log.error(`Could not store an encrypted chunk: ${describeStorageError(e)}`);
+      throw new ApiError(HttpStatus.SERVICE_UNAVAILABLE, 'storage_unavailable', 'File storage is unavailable right now. Try again later.');
+    }
     await this.db.query('INSERT INTO media_chunks (media_id, idx, size, sha256) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [id, index, data.length, sha]);
   }
 
@@ -104,7 +109,13 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     if (!r.completed_at) throw new ApiError(HttpStatus.NOT_FOUND, 'media_not_found', 'This file is not available yet.');
     const { rows } = await this.db.query<{ sha256: string }>('SELECT sha256 FROM media_chunks WHERE media_id = $1 AND idx = $2', [id, index]);
     if (!rows[0]) throw new ApiError(HttpStatus.NOT_FOUND, 'chunk_not_found', 'Chunk not found.');
-    const data = await this.blobs.get(`${id}/${index}`);
+    let data: Buffer | null;
+    try {
+      data = await this.blobs.get(`${id}/${index}`);
+    } catch (e) {
+      this.log.error(`Could not read an encrypted chunk: ${describeStorageError(e)}`);
+      throw new ApiError(HttpStatus.SERVICE_UNAVAILABLE, 'storage_unavailable', 'File storage is unavailable right now. Try again later.');
+    }
     if (!data) throw new ApiError(HttpStatus.NOT_FOUND, 'chunk_not_found', 'Chunk not found.');
     return { data, sha256: rows[0].sha256 };
   }

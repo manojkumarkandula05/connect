@@ -14,7 +14,7 @@ import { createDb, migrate, type Db } from './db/db';
 import { MemoryStore, RedisStore, type EphemeralStore } from './common/kv';
 import { createMailProvider, type MailProvider } from './auth/mail';
 import { AppModule } from './app.module';
-import { createBlobStore, type BlobStore } from './media/blob-store';
+import { S3BlobStore, createBlobStore, describeStorageError, type BlobStore } from './media/blob-store';
 
 class RedisIoAdapter extends IoAdapter {
   constructor(app: INestApplication, private redisUrl?: string) {
@@ -60,6 +60,13 @@ export async function createApp(opts: CreateAppOptions = {}): Promise<{ app: Nes
   }
   const mail = opts.mail ?? createMailProvider(config);
   const blobs = opts.blobs ?? createBlobStore(config);
+  if (!opts.blobs && blobs instanceof S3BlobStore) {
+    // Checked in the background so a storage problem is obvious in the logs instead of surfacing as failed uploads.
+    void blobs.check().then(
+      () => new Logger('Storage').log(`File storage OK (bucket "${config.S3_BUCKET}").`),
+      (e) => new Logger('Storage').error(`File storage is NOT working, so photos, voice notes and files cannot be sent. ${describeStorageError(e)}`),
+    );
+  }
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule.register({ config, db, ephemeral, mail, blobs, push: opts.push }), {
     logger: opts.logger ?? ['error', 'warn', 'log'],

@@ -72,6 +72,12 @@ export class S3BlobStore implements BlobStore {
     assertKey(k);
     return `media/${k}`;
   }
+
+  /** Lists at most one object: proves endpoint, keys and bucket without writing. */
+  async check() {
+    const { ListObjectsV2Command } = await this.sdk;
+    await (await this.client).send(new ListObjectsV2Command({ Bucket: this.cfg.S3_BUCKET, MaxKeys: 1 }));
+  }
   async put(key: string, data: Buffer) {
     const { PutObjectCommand } = await this.sdk;
     await (await this.client).send(new PutObjectCommand({ Bucket: this.cfg.S3_BUCKET, Key: this.key(key), Body: data, ContentType: 'application/octet-stream' }));
@@ -97,6 +103,21 @@ export class S3BlobStore implements BlobStore {
       token = list.IsTruncated ? list.NextContinuationToken : undefined;
     } while (token);
   }
+}
+
+/** A short, secret-free explanation of a storage error, for server logs. */
+export function describeStorageError(e: unknown): string {
+  const err = e as { name?: string; Code?: string; message?: string; $metadata?: { httpStatusCode?: number } };
+  const code = err.Code ?? err.name ?? 'Error';
+  const status = err.$metadata?.httpStatusCode;
+  const hint = /InvalidAccessKeyId|SignatureDoesNotMatch|AccessDenied|Unauthorized/i.test(`${code} ${err.message}`) || status === 403 || status === 401
+    ? 'the S3 access key ID or secret is wrong (re-copy both from Supabase → Storage → S3 Access Keys)'
+    : /NoSuchBucket/i.test(code) || status === 404
+      ? 'no bucket with that name (check S3_BUCKET)'
+      : /ENOTFOUND|EAI_AGAIN|Invalid URL|getaddrinfo/i.test(`${code} ${err.message}`)
+        ? 'S3_ENDPOINT is not a valid address'
+        : 'check S3_ENDPOINT, S3_REGION and S3_FORCE_PATH_STYLE=true';
+  return `${code}${status ? ` (HTTP ${status})` : ''}: ${hint}`;
 }
 
 export function createBlobStore(cfg: Config, memoryDir?: string): BlobStore {
