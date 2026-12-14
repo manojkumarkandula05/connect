@@ -62,6 +62,93 @@ export function GameArt({ id, size = 44 }: { id: string; size?: number }) {
         <rect {...f} x="20" y="28" width="6" height="6" rx="1.5" />
       </>
     ),
+    penfight: (
+      <>
+        <path {...s} strokeWidth={3.2} d="M7 30L25 12" />
+        <path {...s} d="M25 12l3-3 2 2-3 3" />
+        <path {...s} strokeWidth={3.2} d="M37 30L21 22" opacity=".55" />
+        <path {...s} d="M4 36h36" />
+        <path {...s} d="M30 8l2-4M34 11l4-2" opacity=".7" />
+      </>
+    ),
+    flapjump: (
+      <>
+        <path {...s} d="M8 38V27M8 17V6M36 38V31M36 21V6" />
+        <path {...f} d="M16 22c3-5 9-5 12 0-3 4-9 4-12 0z" />
+        <path {...s} d="M20 21l-3-4M25 22l2-5" />
+      </>
+    ),
+    hoops: (
+      <>
+        <path {...s} d="M10 10h24M14 10l3 10h10l3-10" />
+        <path {...s} d="M17 20l2 4M27 20l-2 4" opacity=".6" />
+        <circle {...f} cx="22" cy="34" r="6" />
+      </>
+    ),
+    cuppong: (
+      <>
+        <path {...s} d="M8 18h8l-1.5 10h-5zM18 18h8l-1.5 10h-5zM28 18h8l-1.5 10h-5zM13 8h8l-1.5 9M23 8h8l-1.5 9" />
+        <circle {...f} cx="22" cy="37" r="3" />
+      </>
+    ),
+    tictactoe: (
+      <>
+        <path {...s} d="M17 6v32M27 6v32M6 17h32M6 27h32" strokeWidth={1.4} opacity=".6" />
+        <path {...s} d="M8 8l6 6M14 8l-6 6" />
+        <circle {...s} cx="22" cy="22" r="3.2" />
+        <path {...s} d="M30 30l6 6M36 30l-6 6" />
+      </>
+    ),
+    fourrow: (
+      <>
+        <rect {...s} x="5" y="10" width="34" height="28" rx="4" />
+        <circle {...f} cx="13" cy="31" r="3" />
+        <circle {...f} cx="22" cy="31" r="3" opacity=".5" />
+        <circle {...f} cx="31" cy="31" r="3" />
+        <circle {...f} cx="22" cy="22" r="3" />
+        <circle {...f} cx="22" cy="5" r="3" opacity=".7" />
+      </>
+    ),
+    dots: (
+      <>
+        {[8, 22, 36].map((x) => [8, 22, 36].map((y) => <circle key={`${x}${y}`} {...f} cx={x} cy={y} r="2.2" />))}
+        <path {...s} d="M8 8h14v14H8z" />
+        <path {...s} d="M22 22h14" opacity=".6" />
+        <rect {...f} x="11" y="11" width="8" height="8" rx="2" opacity=".45" />
+      </>
+    ),
+    ludo: (
+      <>
+        <rect {...s} x="6" y="6" width="32" height="32" rx="5" />
+        <path {...s} d="M18 6v32M26 6v32M6 18h32M6 26h32" strokeWidth={1.2} opacity=".55" />
+        <circle {...f} cx="12" cy="12" r="3" />
+        <circle {...f} cx="32" cy="32" r="3" opacity=".6" />
+        <path {...f} d="M18 18h8l-4 4z" />
+      </>
+    ),
+    bingo: (
+      <>
+        <rect {...s} x="6" y="6" width="32" height="32" rx="5" />
+        <circle {...s} cx="15" cy="15" r="4" />
+        <circle {...s} cx="29" cy="29" r="4" />
+        <circle {...f} cx="22" cy="22" r="4" />
+        <path {...s} d="M10 34L34 10" opacity=".5" />
+      </>
+    ),
+    memory: (
+      <>
+        <rect {...s} x="6" y="9" width="14" height="20" rx="3" transform="rotate(-8 13 19)" />
+        <rect {...f} x="23" y="15" width="14" height="20" rx="3" transform="rotate(8 30 25)" opacity=".85" />
+        <path {...s} d="M11 17l4 4M15 17l-4 4" />
+      </>
+    ),
+    npat: (
+      <>
+        <rect {...s} x="8" y="5" width="28" height="34" rx="4" />
+        <path {...s} d="M14 14h16M14 21h12M14 28h14" opacity=".6" />
+        <text x="30" y="35" fontSize="11" fontWeight="800" textAnchor="middle" fill="currentColor">A</text>
+      </>
+    ),
     sudoku: (
       <>
         <rect {...s} x="6" y="6" width="32" height="32" rx="4" />

@@ -1,0 +1,187 @@
+/**
+ * Pen Duel physics: two pens (capsules) sliding on a desk, seen from above (x, z). Rigid-body impulses
+ * with spin, sliding friction and pen-to-pen collisions; a pen whose centre goes over the edge falls.
+ */
+export const DESK_W = 6.4;
+export const DESK_D = 4.2;
+export const PEN_L = 1.7;
+export const PEN_R = 0.1;
+const MASS = 1;
+const INERTIA = (MASS * PEN_L * PEN_L) / 12;
+const SLIDE = 4.2; // sliding friction (units/s²)
+const SPIN_FRICTION = 9; // rad/s²
+const RESTITUTION = 0.55;
+const CONTACT_FRICTION = 0.25;
+export const MAX_DRAG = 1.6;
+export const POWER = 4.4;
+
+export interface Pen {
+  x: number;
+  z: number;
+  a: number; // angle of the pen's axis
+  vx: number;
+  vz: number;
+  w: number;
+  fell: boolean;
+}
+export interface Flick {
+  /** Where along the pen it was struck, -L/2..L/2 from the centre. */
+  s: number;
+  /** Impulse. */
+  jx: number;
+  jz: number;
+}
+export interface Hit {
+  t: number;
+  x: number;
+  z: number;
+  strength: number;
+}
+
+export const clonePen = (p: Pen): Pen => ({ ...p });
+const ends = (p: Pen) => {
+  const hx = (Math.cos(p.a) * PEN_L) / 2;
+  const hz = (Math.sin(p.a) * PEN_L) / 2;
+  return [p.x - hx, p.z - hz, p.x + hx, p.z + hz] as const;
+};
+
+/** Closest points between segments p1-q1 and p2-q2. */
+function closest(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number) {
+  const d1x = bx - ax, d1z = bz - az, d2x = dx - cx, d2z = dz - cz;
+  const rx = ax - cx, rz = az - cz;
+  const a = d1x * d1x + d1z * d1z;
+  const e = d2x * d2x + d2z * d2z;
+  const f = d2x * rx + d2z * rz;
+  const c = d1x * rx + d1z * rz;
+  const b = d1x * d2x + d1z * d2z;
+  const denom = a * e - b * b;
+  let s = denom > 1e-9 ? Math.min(1, Math.max(0, (b * f - c * e) / denom)) : 0;
+  let t = (b * s + f) / e;
+  if (t < 0) ((t = 0), (s = Math.min(1, Math.max(0, -c / a))));
+  else if (t > 1) ((t = 1), (s = Math.min(1, Math.max(0, (b - c) / a))));
+  return { px: ax + d1x * s, pz: az + d1z * s, qx: cx + d2x * t, qz: cz + d2z * t };
+}
+
+const onDesk = (p: Pen) => Math.abs(p.x) <= DESK_W / 2 && Math.abs(p.z) <= DESK_D / 2;
+
+export function applyFlick(p: Pen, f: Flick) {
+  const rx = Math.cos(p.a) * f.s;
+  const rz = Math.sin(p.a) * f.s;
+  p.vx += f.jx / MASS;
+  p.vz += f.jz / MASS;
+  p.w += (rx * f.jz - rz * f.jx) / INERTIA;
+}
+
+/** One physics step. Returns a hit if the pens collided this step. */
+export function step(pens: Pen[], dt: number): Hit | null {
+  for (const p of pens) {
+    if (p.fell) continue;
+    const sp = Math.hypot(p.vx, p.vz);
+    if (sp > 0) {
+      const ns = Math.max(0, sp - SLIDE * dt) * (1 - 0.35 * dt);
+      p.vx *= ns / sp;
+      p.vz *= ns / sp;
+    }
+    const sw = Math.abs(p.w);
+    if (sw > 0) p.w = Math.sign(p.w) * Math.max(0, sw - SPIN_FRICTION * dt) * (1 - 0.6 * dt);
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+    p.a += p.w * dt;
+    if (!onDesk(p)) p.fell = true;
+  }
+  const [A, B] = pens as [Pen, Pen];
+  if (A.fell || B.fell) return null;
+  const [ax, az, bx, bz] = ends(A);
+  const [cx, cz, dx, dz] = ends(B);
+  const { px, pz, qx, qz } = closest(ax, az, bx, bz, cx, cz, dx, dz);
+  let nx = px - qx;
+  let nz = pz - qz;
+  const dist = Math.hypot(nx, nz);
+  if (dist >= PEN_R * 2 || dist < 1e-6) return null;
+  nx /= dist;
+  nz /= dist;
+  const mx = (px + qx) / 2;
+  const mz = (pz + qz) / 2;
+  const rAx = mx - A.x, rAz = mz - A.z, rBx = mx - B.x, rBz = mz - B.z;
+  const vAx = A.vx - A.w * rAz, vAz = A.vz + A.w * rAx;
+  const vBx = B.vx - B.w * rBz, vBz = B.vz + B.w * rBx;
+  const rvx = vAx - vBx, rvz = vAz - vBz;
+  const vn = rvx * nx + rvz * nz;
+  // Push apart.
+  const pen = PEN_R * 2 - dist;
+  A.x += (nx * pen) / 2;
+  A.z += (nz * pen) / 2;
+  B.x -= (nx * pen) / 2;
+  B.z -= (nz * pen) / 2;
+  if (vn >= 0) return null;
+  const crA = rAx * nz - rAz * nx;
+  const crB = rBx * nz - rBz * nx;
+  const j = (-(1 + RESTITUTION) * vn) / (2 / MASS + (crA * crA) / INERTIA + (crB * crB) / INERTIA);
+  const apply = (P: Pen, rx: number, rz: number, ix: number, iz: number, sign: number) => {
+    P.vx += (sign * ix) / MASS;
+    P.vz += (sign * iz) / MASS;
+    P.w += (sign * (rx * iz - rz * ix)) / INERTIA;
+  };
+  apply(A, rAx, rAz, j * nx, j * nz, 1);
+  apply(B, rBx, rBz, j * nx, j * nz, -1);
+  // Friction along the contact.
+  const tx = -nz, tz = nx;
+  const vt = rvx * tx + rvz * tz;
+  const jt = Math.max(-CONTACT_FRICTION * j, Math.min(CONTACT_FRICTION * j, -vt / 4));
+  apply(A, rAx, rAz, jt * tx, jt * tz, 1);
+  apply(B, rBx, rBz, jt * tx, jt * tz, -1);
+  return { t: 0, x: mx, z: mz, strength: Math.min(1, -vn / 5) };
+}
+
+export const resting = (pens: Pen[]) => pens.every((p) => p.fell || (Math.hypot(p.vx, p.vz) < 0.01 && Math.abs(p.w) < 0.02));
+
+export const DT = 1 / 120;
+/** Runs a flick to the end, without drawing (the result everyone agrees on, and the computer's planning). */
+export function simulate(start: Pen[], seat: number, f: Flick) {
+  const pens = start.map(clonePen);
+  applyFlick(pens[seat]!, f);
+  const hits: Hit[] = [];
+  for (let i = 0; i < 120 * 8; i++) {
+    const h = step(pens, DT);
+    if (h) hits.push({ ...h, t: i * DT });
+    if (resting(pens)) break;
+  }
+  for (const p of pens) ((p.vx = 0), (p.vz = 0), (p.w = 0));
+  return { pens, hits };
+}
+
+export function startPens(_round: number, jitter: (k: number) => number): Pen[] {
+  const j = (k: number) => (jitter(k) - 0.5) * 0.5;
+  return [
+    { x: -1.3 + j(1) * 0.4, z: j(2), a: Math.PI / 2 + j(3), vx: 0, vz: 0, w: 0, fell: false },
+    { x: 1.3 + j(4) * 0.4, z: j(5), a: Math.PI / 2 + j(6), vx: 0, vz: 0, w: 0, fell: false },
+  ];
+}
+
+/** Distance from a pen's centre to the nearest desk edge. */
+export const edgeRoom = (p: Pen) => Math.min(DESK_W / 2 - Math.abs(p.x), DESK_D / 2 - Math.abs(p.z));
+
+/** The computer's shot: try many flicks, keep the best outcome. */
+export function planFlick(pens: Pen[], seat: number, skill = 0.8): Flick {
+  const me = pens[seat]!;
+  const them = pens[1 - seat]!;
+  let best: Flick = { s: 0, jx: 0.5, jz: 0 };
+  let top = -Infinity;
+  const toward = Math.atan2(them.z - me.z, them.x - me.x);
+  for (let i = 0; i < 70; i++) {
+    const ang = toward + (Math.random() - 0.5) * (i < 45 ? 0.6 : 2.4);
+    const power = (0.45 + Math.random() * 0.55) * MAX_DRAG * POWER;
+    const f: Flick = { s: (Math.random() - 0.5) * PEN_L * 0.8, jx: Math.cos(ang) * power, jz: Math.sin(ang) * power };
+    const { pens: out } = simulate(pens, seat, f);
+    let v = 0;
+    if (out[seat]!.fell) v -= 100;
+    if (out[1 - seat]!.fell) v += 100;
+    v -= edgeRoom(out[1 - seat]!) * 12;
+    v += edgeRoom(out[seat]!) * 4;
+    v += Math.random() * (1 - skill) * 60;
+    if (v > top) ((top = v), (best = f));
+  }
+  // A little human error.
+  const err = 1 + (Math.random() - 0.5) * (1 - skill) * 0.4;
+  return { s: best.s, jx: best.jx * err, jz: best.jz * err };
+}

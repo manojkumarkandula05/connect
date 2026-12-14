@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "CONNECT",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "org.connect.messenger",
   "build": {
     "frontendDist": "../../web/dist",
@@ -13,11 +13,12 @@
     "windows": [
       {
         "title": "CONNECT",
-        "width": 1100,
-        "height": 760,
+        "width": 1280,
+        "height": 800,
         "minWidth": 380,
         "minHeight": 560,
-        "resizable": true
+        "resizable": true,
+        "url": "https://connect-chat-piug.onrender.com"
       }
     ],
     "security": {

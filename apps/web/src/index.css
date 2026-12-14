@@ -32,6 +32,12 @@
   @keyframes sheet { from { transform: translateY(100%); } to { transform: none; } }
   @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes pop { from { transform: scale(0.94); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes confetti { 0% { transform: translate3d(0,0,0) rotate(0); opacity: 1; } 100% { transform: translate3d(var(--drift), 105vh, 0) rotate(var(--spin)); opacity: 0.9; } }
+  @keyframes flip-in { from { transform: rotateY(180deg); } to { transform: rotateY(0); } }
+  @keyframes drop-in { 0% { transform: translateY(var(--from)); } 70% { transform: translateY(0); } 85% { transform: translateY(-6%); } 100% { transform: translateY(0); } }
+  @keyframes ring-pulse { 0%,100% { box-shadow: 0 0 0 0 currentColor; } 50% { box-shadow: 0 0 0 6px transparent; } }
+  @keyframes spin-die { 0% { transform: rotate(0) scale(0.8); } 60% { transform: rotate(400deg) scale(1.15); } 100% { transform: rotate(360deg) scale(1); } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
   @keyframes rise { from { transform: translateY(14px); opacity: 0; } to { transform: none; opacity: 1; } }
   @keyframes drift1 { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(8vw,6vh,0) scale(1.15); } }
   @keyframes drift2 { 0%,100% { transform: translate3d(0,0,0) scale(1.1); } 50% { transform: translate3d(-10vw,-4vh,0) scale(0.9); } }

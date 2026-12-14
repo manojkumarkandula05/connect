@@ -9,6 +9,22 @@ export async function registerServiceWorker() {
     const check = () => void reg.update().catch(() => undefined);
     document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check());
     setInterval(check, 60 * 60 * 1000);
+    // A new version took over: reload so this tab runs it too, but never in the middle of a call or a game.
+    const hadController = !!navigator.serviceWorker.controller;
+    let pending = false;
+    const reloadWhenIdle = async () => {
+      const [{ useCall }, { useGames }] = await Promise.all([import('./calls'), import('./gameplay')]);
+      const typing = () => {
+        const el = document.activeElement;
+        return (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && !!el.value;
+      };
+      const busy = () => !!useCall.getState().call || !!useCall.getState().group || !!useGames.getState().open || typing();
+      if (!busy()) return location.reload();
+      if (pending) return;
+      pending = true;
+      const t = setInterval(() => !busy() && (clearInterval(t), location.reload()), 5000);
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', () => hadController && void reloadWhenIdle());
     return reg;
   } catch {
     return null;

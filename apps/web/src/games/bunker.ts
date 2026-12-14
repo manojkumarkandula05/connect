@@ -1,4 +1,4 @@
-import { clamp, rng, text, type CreateGame, type Input, type Rng } from './core';
+import { clamp, rng, text, type CreateGame, type Game, type Input, type Rng } from './core';
 import { palette } from './palette';
 
 /** Bunker 3D: a first-person maze. Beat the sentries, grab supplies, find the green exit door. */
@@ -116,8 +116,12 @@ function spriteTextures(accent: string) {
 
 export const create: CreateGame = (seed, theme) => {
   const P = palette(theme);
-  const W = 320;
+  const W = 356;
   const VIEW = 176;
+  let shakeT = 0;
+  let kills = 0;
+  let flashKill = 0;
+  const sparks: { x: number; y: number; vx: number; vy: number; t: number }[] = [];
   let level = 1;
   let R = rng(seed);
   const tex = wallTextures(rng(seed ^ 0x5bd1e995), theme.accent);
@@ -207,12 +211,27 @@ export const create: CreateGame = (seed, theme) => {
     if (!hit(o.x, ny)) o.y = ny;
   };
 
-  const game = {
+  const game: Game = {
     width: W,
     height: 200,
     score: 0,
     over: false,
+    bg: '#0c0d0e',
     update(dt: number, input: Input) {
+      shakeT = Math.max(0, shakeT - dt);
+      flashKill = Math.max(0, flashKill - dt);
+      for (const sp of sparks) {
+        sp.t -= dt;
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.vy += 300 * dt;
+      }
+      while (sparks.length && sparks[0]!.t <= 0) sparks.shift();
+      // Mouse-look (desktop, pointer locked): the game consumes the movement.
+      if (input.look) {
+        dir += input.look * 0.0045;
+        input.look = 0;
+      }
       if (message && (message.t -= dt) <= 0) message = null;
       if (won > 0) {
         if ((won -= dt) <= 0) {
@@ -225,8 +244,10 @@ export const create: CreateGame = (seed, theme) => {
       muzzle = Math.max(0, muzzle - dt);
       hurt = Math.max(0, hurt - dt);
       const strafe = input.held.has('b');
-      const turn = (input.held.has('right') ? 1 : 0) - (input.held.has('left') ? 1 : 0);
-      const fwd = (input.held.has('up') ? 1 : 0) - (input.held.has('down') ? 1 : 0);
+      const st = input.stick;
+      const analog = Math.abs(st.x) > 0.05 || Math.abs(st.y) > 0.05;
+      const turn = analog ? st.x : (input.held.has('right') ? 1 : 0) - (input.held.has('left') ? 1 : 0);
+      const fwd = analog ? -st.y : (input.held.has('up') ? 1 : 0) - (input.held.has('down') ? 1 : 0);
       if (!strafe) dir += turn * 2.6 * dt;
       const sp = 3 * dt;
       const me = { x: px, y: py };
@@ -244,6 +265,8 @@ export const create: CreateGame = (seed, theme) => {
           ammo--;
           cooldown = 0.32;
           muzzle = 0.08;
+          shakeT = 0.12;
+          for (let k = 0; k < 6; k++) sparks.push({ x: W / 2 + (Math.random() - 0.5) * 10, y: VIEW / 2, vx: (Math.random() - 0.5) * 160, vy: -Math.random() * 120, t: 0.3 });
           let best: Enemy | null = null;
           let bestD = 99;
           for (const e of enemies) {
@@ -263,6 +286,9 @@ export const create: CreateGame = (seed, theme) => {
             if (best.hp <= 0) {
               best.dead = true;
               game.score += 100;
+              kills++;
+              flashKill = 0.6;
+              message = { text: kills % 5 === 0 ? `${kills} DOWN` : '+100', t: 0.6 };
             }
           }
         }
@@ -286,6 +312,8 @@ export const create: CreateGame = (seed, theme) => {
           if (R.chance(clamp(0.8 - d * 0.06, 0.15, 0.8))) {
             hp -= Math.round(R.int(5, 12) * (1 + level * 0.08));
             hurt = 0.3;
+            shakeT = 0.25;
+            navigator.vibrate?.(40);
           }
         }
       }
@@ -293,8 +321,13 @@ export const create: CreateGame = (seed, theme) => {
         if (!it.taken && Math.hypot(it.x - px, it.y - py) < 0.6) {
           if (it.kind === 'med' && hp >= 100) continue;
           it.taken = true;
-          if (it.kind === 'med') hp = Math.min(100, hp + 30);
-          else ammo += 12;
+          if (it.kind === 'med') {
+            hp = Math.min(100, hp + 30);
+            message = { text: '+30 HP', t: 0.7 };
+          } else {
+            ammo += 12;
+            message = { text: '+12 AMMO', t: 0.7 };
+          }
           game.score += 10;
         }
       if (hp <= 0) {
@@ -303,6 +336,8 @@ export const create: CreateGame = (seed, theme) => {
       }
     },
     draw(g: CanvasRenderingContext2D) {
+      g.save();
+      if (shakeT) g.translate((Math.random() - 0.5) * shakeT * 24, (Math.random() - 0.5) * shakeT * 24);
       const ceil = g.createLinearGradient(0, 0, 0, VIEW / 2);
       ceil.addColorStop(0, '#202326');
       ceil.addColorStop(1, '#0c0d0e');
@@ -399,16 +434,42 @@ export const create: CreateGame = (seed, theme) => {
       g.fillRect(W / 2 + 2, VIEW / 2, 3, 1);
       g.fillRect(W / 2, VIEW / 2 - 4, 1, 3);
       g.fillRect(W / 2, VIEW / 2 + 2, 1, 3);
+      for (const sp of sparks) {
+        g.fillStyle = `rgba(255,210,120,${sp.t / 0.3})`;
+        g.fillRect(sp.x, sp.y, 2, 2);
+      }
+      if (flashKill) {
+        g.strokeStyle = `rgba(255,255,255,${flashKill})`;
+        g.lineWidth = 1.5;
+        for (const [ax, ay] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
+          g.beginPath();
+          g.moveTo(W / 2 + ax * 4, VIEW / 2 + ay * 4);
+          g.lineTo(W / 2 + ax * 9, VIEW / 2 + ay * 9);
+          g.stroke();
+        }
+      }
+      g.restore();
       if (hurt > 0) {
-        g.fillStyle = `rgba(239,90,76,${hurt})`;
+        const v = g.createRadialGradient(W / 2, VIEW / 2, VIEW * 0.3, W / 2, VIEW / 2, W * 0.7);
+        v.addColorStop(0, 'rgba(239,90,76,0)');
+        v.addColorStop(1, `rgba(239,90,76,${hurt * 2.2})`);
+        g.fillStyle = v;
+        g.fillRect(0, 0, W, VIEW);
+      }
+      if (hp <= 30 && hp > 0) {
+        g.fillStyle = `rgba(239,90,76,${0.08 + Math.sin(performance.now() / 150) * 0.06})`;
         g.fillRect(0, 0, W, VIEW);
       }
       // HUD
       g.fillStyle = '#16191a';
       g.fillRect(0, VIEW, W, 24);
-      text(g, `HP ${hp}`, 10, VIEW + 12, 11, hp > 30 ? P.accent : P.danger);
-      text(g, `AMMO ${ammo}`, 90, VIEW + 12, 11, '#f2d27a');
-      text(g, `LV ${level}`, 190, VIEW + 12, 11, '#cfd4cc');
+      g.fillStyle = 'rgba(255,255,255,0.1)';
+      g.fillRect(40, VIEW + 9, 50, 6);
+      g.fillStyle = hp > 30 ? P.accent : P.danger;
+      g.fillRect(40, VIEW + 9, hp / 2, 6);
+      text(g, 'HP', 10, VIEW + 12, 11, hp > 30 ? P.accent : P.danger);
+      text(g, `AMMO ${ammo}`, 104, VIEW + 12, 11, ammo > 5 ? '#f2d27a' : P.danger);
+      text(g, `LV ${level}`, 200, VIEW + 12, 11, '#cfd4cc');
       text(g, `${enemies.filter((e) => !e.dead).length} LEFT`, W - 10, VIEW + 12, 11, '#cfd4cc', 'right');
       if (message) text(g, message.text, W / 2, 40, 14, '#fff', 'center');
     },

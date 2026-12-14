@@ -1,4 +1,4 @@
-import { rng, text, type CreateGame, type Input } from './core';
+import { particles, popups as popupKit, rng, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { palette } from './palette';
 
 /** Marble Chain: a chain of marbles rolls along a spiral; shoot marbles into it to make groups of three. */
@@ -6,9 +6,14 @@ export const create: CreateGame = (seed, theme) => {
   const P = palette(theme);
   const R = rng(seed);
   const W = 320;
-  const H = 320;
+  const H = 460;
   const CX = 160;
-  const CY = 165;
+  const CY = 196;
+  const fx = particles();
+  const pops = popupKit();
+  const shake = shaker();
+  let pushBack = 0;
+  let recoil = 0;
   const RAD = 8;
   const D = 16;
   const ALL = [P.danger, P.gold, P.blue, P.accent, P.violet];
@@ -52,7 +57,7 @@ export const create: CreateGame = (seed, theme) => {
   let nextC = 0;
   let shot: { x: number; y: number; vx: number; vy: number; c: number } | null = null;
   let aim = -Math.PI / 2;
-  let popups: { x: number; y: number; text: string; t: number }[] = [];
+  let danger = 0;
   let clearT = 0;
 
   const present = () => [...new Set(chain)];
@@ -87,20 +92,28 @@ export const create: CreateGame = (seed, theme) => {
     pos.splice(a, n);
     const pts = n * 10 * combo;
     game.score += pts;
-    popups.push({ x: p.x, y: p.y, text: combo > 1 ? `+${pts} ×${combo}` : `+${pts}`, t: 0.8 });
+    pops.add(p.x, p.y, combo > 1 ? `+${pts} ×${combo}` : `+${pts}`, combo > 1 ? ALL[c]! : P.ink, combo > 1 ? 13 : 11);
+    fx.burst(p.x, p.y, [ALL[c]!, '#fff'], 8 + n * 3, 120 + combo * 30, { life: 0.7 });
+    shake.kick(1.5 + combo * 1.5);
+    if (combo > 1) pushBack += 60 * combo;
+    navigator.vibrate?.(10 * n);
     tail += n * D * 0.5; // the back of the chain closes part of the gap
     // The two sides now touch: if they match, that can set off another group (a combo).
     if (a > 0 && a < chain.length && chain[a - 1] === chain[a]) removeRuns(a, combo + 1);
   };
 
-  const game = {
+  const game: Game & { hud: string } = {
     width: W,
     height: H,
     score: 0,
     over: false,
     hud: 'Level 1',
+    bg: P.bg,
     update(dt: number, input: Input) {
-      popups = popups.filter((p) => (p.t -= dt) > 0);
+      fx.update(dt);
+      pops.update(dt);
+      shake.update(dt);
+      recoil = Math.max(0, recoil - dt * 6);
       if (clearT > 0) {
         if ((clearT -= dt) <= 0) {
           level++;
@@ -114,20 +127,29 @@ export const create: CreateGame = (seed, theme) => {
       const target = head < 140 ? 160 : 11 + level * 2.5;
       speed += (target - speed) * Math.min(1, dt * 2);
       tail += speed * dt;
+      if (pushBack > 0) {
+        const k = Math.min(pushBack, dt * 240);
+        pushBack -= k;
+        tail -= k;
+      }
+      if (head >= LEN - 260 && Math.floor(performance.now() / 400) % 2 === 0) danger = 1;
+      else danger = Math.max(0, danger - dt);
       const ease = Math.min(1, dt * 10);
       for (let i = 0; i < chain.length; i++) pos[i] = (pos[i] ?? tail + i * D) + (tail + i * D - pos[i]!) * ease;
       if (head >= LEN) {
         game.over = true;
+        shake.kick(8);
         return;
       }
       const ptr = input.pointer;
-      if (ptr.down || ptr.tapped) aim = Math.atan2(ptr.y - CY, ptr.x - CX);
+      if ((ptr.down || ptr.tapped || !ptr.released) && ptr.y < H - 70) aim = Math.atan2(ptr.y - CY, ptr.x - CX);
       if (input.held.has('left')) aim -= dt * 3;
       if (input.held.has('right')) aim += dt * 3;
-      const swap = input.pressed.has('b') || (ptr.tapped && Math.hypot(ptr.x - CX, ptr.y - CY) < 22);
+      const swap = input.pressed.has('b') || (ptr.tapped && (Math.hypot(ptr.x - CX, ptr.y - CY) < 22 || ptr.y > H - 70));
       if (swap) [current, nextC] = [nextC, current];
       else if (!shot && (input.pressed.has('a') || input.pressed.has('up') || ptr.tapped)) {
-        shot = { x: CX + Math.cos(aim) * 20, y: CY + Math.sin(aim) * 20, vx: Math.cos(aim) * 460, vy: Math.sin(aim) * 460, c: current };
+        shot = { x: CX + Math.cos(aim) * 20, y: CY + Math.sin(aim) * 20, vx: Math.cos(aim) * 520, vy: Math.sin(aim) * 520, c: current };
+        recoil = 1;
         current = nextC;
         nextC = pickColor();
       }
@@ -152,6 +174,7 @@ export const create: CreateGame = (seed, theme) => {
               if (!present().includes(nextC)) nextC = pickColor();
               if (!chain.length) {
                 game.score += 500 * level;
+                fx.burst(CX, CY, ALL, 60, 220, { shape: 'star', life: 1.2 });
                 clearT = 1.5;
               }
               break;
@@ -159,8 +182,17 @@ export const create: CreateGame = (seed, theme) => {
           }
       }
     },
-    draw(g: CanvasRenderingContext2D) {
+    draw(g: CanvasRenderingContext2D, t: number) {
       g.fillStyle = P.bg;
+      g.fillRect(-10, -10, W + 20, H + 20);
+      const o = shake.offset();
+      g.save();
+      g.translate(o.x, o.y);
+      // soft vortex behind the spiral
+      const vg = g.createRadialGradient(CX, CY, 10, CX, CY, 170);
+      vg.addColorStop(0, theme.dark ? 'rgba(120,90,200,0.18)' : 'rgba(120,90,200,0.10)');
+      vg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = vg;
       g.fillRect(0, 0, W, H);
       // groove
       g.strokeStyle = P.panel;
@@ -172,8 +204,31 @@ export const create: CreateGame = (seed, theme) => {
       const end = pts[pts.length - 1]!;
       g.fillStyle = theme.dark ? '#000' : '#2a2f29';
       g.beginPath();
-      g.arc(end.x, end.y, 13, 0, Math.PI * 2);
+      g.arc(end.x, end.y, 13 + Math.sin(t * 4) * 1.5, 0, Math.PI * 2);
       g.fill();
+      if (danger) {
+        g.strokeStyle = P.danger;
+        g.lineWidth = 3;
+        g.globalAlpha = danger;
+        g.beginPath();
+        g.arc(end.x, end.y, 18, 0, Math.PI * 2);
+        g.stroke();
+        g.globalAlpha = 1;
+      }
+      // aim guide
+      if (!shot) {
+        g.fillStyle = ALL[current]!;
+        for (let d = 40; d < 300; d += 14) {
+          const x = CX + Math.cos(aim) * d;
+          const y = CY + Math.sin(aim) * d;
+          if (x < 0 || x > W || y < 0 || y > H - 70) break;
+          g.globalAlpha = 0.5 * (1 - d / 300);
+          g.beginPath();
+          g.arc(x, y, 2, 0, Math.PI * 2);
+          g.fill();
+        }
+        g.globalAlpha = 1;
+      }
       const marble = (x: number, y: number, c: number, r = RAD) => {
         const grd = g.createRadialGradient(x - r / 3, y - r / 3, 1, x, y, r);
         grd.addColorStop(0, '#fff');
@@ -205,10 +260,25 @@ export const create: CreateGame = (seed, theme) => {
       g.moveTo(CX + Math.cos(aim) * 24, CY + Math.sin(aim) * 24);
       g.lineTo(CX + Math.cos(aim) * 34, CY + Math.sin(aim) * 34);
       g.stroke();
-      marble(CX + Math.cos(aim) * 9, CY + Math.sin(aim) * 9, current, 9);
+      marble(CX + Math.cos(aim) * (9 - recoil * 5), CY + Math.sin(aim) * (9 - recoil * 5), current, 9);
       marble(CX - Math.cos(aim) * 11, CY - Math.sin(aim) * 11, nextC, 5);
       if (shot) marble(shot.x, shot.y, shot.c);
-      for (const p of popups) text(g, p.text, p.x, p.y - (0.8 - p.t) * 30, 11, P.ink, 'center');
+      fx.draw(g);
+      pops.draw(g);
+      g.restore();
+      // bottom tray: next marble, progress
+      g.fillStyle = P.panel;
+      g.fillRect(0, H - 62, W, 62);
+      text(g, 'NEXT', 22, H - 40, 9, P.dim);
+      marble(36, H - 22, nextC, 10);
+      text(g, 'TAP HERE TO SWAP', W / 2, H - 30, 9, P.dim, 'center');
+      const prog = Math.max(0, Math.min(1, (tail + (chain.length - 1) * D) / LEN));
+      g.fillStyle = P.grid;
+      g.fillRect(W / 2 - 70, H - 16, 140, 4);
+      g.fillStyle = prog > 0.8 ? P.danger : P.accent;
+      g.fillRect(W / 2 - 70, H - 16, 140 * prog, 4);
+      text(g, `${chain.length}`, W - 22, H - 30, 14, P.ink, 'right');
+      text(g, 'LEFT', W - 22, H - 14, 8, P.dim, 'right');
       text(g, game.hud, 8, 12, 10, P.dim);
       if (clearT > 0) text(g, 'Chain cleared!', W / 2, 40, 16, P.gold, 'center');
     },

@@ -1,7 +1,7 @@
-import { rng, roundRect, text, type CreateGame, type Input } from './core';
+import { particles, popups, rng, roundRect, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { palette } from './palette';
 
-/** Stackfall: falling-block puzzle. Turn and drop pieces to complete rows. */
+/** Stackfall: falling-block puzzle with hold, a three-piece preview, combos and hard drops. */
 const SHAPES: number[][][] = [
   [[1, 1, 1, 1]],
   [[1, 1], [1, 1]],
@@ -18,10 +18,15 @@ export const create: CreateGame = (seed, theme) => {
   const R = rng(seed);
   const W = 10;
   const H = 20;
-  const C = 15;
-  const OX = 12;
-  const OY = 22;
+  const C = 18;
+  const OX = 8;
+  const OY = 28;
+  const SW = 300;
+  const SH = 400;
   const board: number[][] = Array.from({ length: H }, () => Array(W).fill(0));
+  const fx = particles();
+  const pops = popups();
+  const shake = shaker();
   let bag: number[] = [];
   const draw7 = () => {
     if (!bag.length) {
@@ -36,20 +41,26 @@ export const create: CreateGame = (seed, theme) => {
   type Piece = { k: number; m: number[][]; x: number; y: number };
   const make = (k: number): Piece => ({ k, m: SHAPES[k]!.map((r) => [...r]), x: Math.floor((W - SHAPES[k]![0]!.length) / 2), y: 0 });
   let cur = make(draw7());
-  let next = draw7();
+  const queue = [draw7(), draw7(), draw7()];
+  let hold: number | null = null;
+  let held = false;
   let fall = 0;
   let lock = 0;
   let lines = 0;
   let level = 1;
   let das = 0;
+  let combo = -1;
+  let landPulse = 0;
   let clearing: { rows: number[]; t: number } | null = null;
+  let trail: { x: number; y0: number; y1: number; t: number; w: number } | null = null;
 
   const fits = (m: number[][], x: number, y: number) =>
     m.every((row, r) => row.every((v, c) => !v || (x + c >= 0 && x + c < W && y + r < H && (y + r < 0 || !board[y + r]![x + c]))));
   const rotate = (m: number[][], cw: boolean) => (cw ? m[0]!.map((_, c) => m.map((row) => row[c]!).reverse()) : m[0]!.map((_, c) => m.map((row) => row[row.length - 1 - c]!)));
   const tryRotate = (cw: boolean) => {
     const m = rotate(cur.m, cw);
-    for (const dx of [0, -1, 1, -2, 2]) if (fits(m, cur.x + dx, cur.y)) return Object.assign(cur, { m, x: cur.x + dx }), (lock = Math.min(lock, 0.25));
+    for (const [dx, dy] of [[0, 0], [-1, 0], [1, 0], [-2, 0], [2, 0], [0, -1]] as const)
+      if (fits(m, cur.x + dx, cur.y + dy)) return Object.assign(cur, { m, x: cur.x + dx, y: cur.y + dy }), (lock = Math.min(lock, 0.25));
   };
   const ghostY = () => {
     let y = cur.y;
@@ -58,23 +69,42 @@ export const create: CreateGame = (seed, theme) => {
   };
   const place = () => {
     cur.m.forEach((row, r) => row.forEach((v, c) => v && cur.y + r >= 0 && (board[cur.y + r]![cur.x + c] = cur.k + 1)));
+    landPulse = 1;
     const full = board.map((row, i) => (row.every(Boolean) ? i : -1)).filter((i) => i >= 0);
-    if (full.length) clearing = { rows: full, t: 0.22 };
-    else spawn();
+    if (full.length) {
+      clearing = { rows: full, t: 0.28 };
+      for (const r of full)
+        for (let x = 0; x < W; x++) fx.burst(OX + x * C + C / 2, OY + r * C + C / 2, [COLORS[board[r]![x]! - 1]!, '#fff'], 3, 120, { life: 0.7, shape: 'square', size: 3 });
+      shake.kick(2 + full.length * 1.5);
+      navigator.vibrate?.(full.length * 15);
+    } else {
+      combo = -1;
+      spawn();
+    }
   };
-  const spawn = () => {
-    cur = make(next);
-    next = draw7();
+  const spawn = (k?: number) => {
+    cur = make(k ?? queue.shift()!);
+    if (k === undefined) queue.push(draw7());
     lock = 0;
-    if (!fits(cur.m, cur.x, cur.y)) game.over = true;
+    fall = 0;
+    if (!fits(cur.m, cur.x, cur.y)) {
+      game.over = true;
+      shake.kick(8);
+    }
   };
 
-  const game = {
-    width: 250,
-    height: 340,
+  const game: Game = {
+    width: SW,
+    height: SH,
     score: 0,
     over: false,
+    bg: P.bg,
     update(dt: number, input: Input) {
+      fx.update(dt);
+      pops.update(dt);
+      shake.update(dt);
+      landPulse = Math.max(0, landPulse - dt * 5);
+      if (trail && (trail.t -= dt * 4) <= 0) trail = null;
       if (clearing) {
         if ((clearing.t -= dt) > 0) return;
         for (const r of clearing.rows.sort((a, b) => a - b)) {
@@ -82,30 +112,62 @@ export const create: CreateGame = (seed, theme) => {
           board.unshift(Array(W).fill(0));
         }
         const n = clearing.rows.length;
-        game.score += [0, 100, 300, 500, 800][n]! * level;
+        combo++;
+        const perfect = board.every((row) => row.every((v) => !v));
+        const pts = [0, 100, 300, 500, 800][n]! * level + combo * 50 * level + (perfect ? 2000 * level : 0);
+        game.score += pts;
+        const label = n === 4 ? 'STACKFALL!' : n === 3 ? 'TRIPLE' : n === 2 ? 'DOUBLE' : '';
+        const y = OY + clearing.rows[0]! * C;
+        if (label) pops.add(OX + (W * C) / 2, y, label, P.gold, n === 4 ? 16 : 12);
+        if (combo > 0) pops.add(OX + (W * C) / 2, y + 18, `COMBO ×${combo}`, P.accent, 10);
+        if (perfect) pops.add(OX + (W * C) / 2, OY + 140, 'ALL CLEAR', P.pink, 16);
+        pops.add(OX + (W * C) / 2, y - 16, `+${pts}`, P.ink, 10);
+        const was = level;
         lines += n;
         level = 1 + Math.floor(lines / 10);
+        if (level > was) {
+          pops.add(OX + (W * C) / 2, OY + 180, `LEVEL ${level}`, P.blue, 16);
+          fx.burst(OX + (W * C) / 2, OY + 180, [P.blue, P.gold, '#fff'], 30, 160, { shape: 'star' });
+        }
         clearing = null;
         spawn();
         return;
       }
       const p = input.pressed;
-      if (p.has('up') || p.has('b')) tryRotate(!p.has('b') || p.has('up'));
+      if (p.has('c') && !held) {
+        held = true;
+        const k = cur.k;
+        if (hold === null) {
+          hold = k;
+          spawn();
+        } else {
+          const h = hold;
+          hold = k;
+          spawn(h);
+        }
+        return;
+      }
+      if (p.has('up')) tryRotate(true);
+      if (p.has('b')) tryRotate(false);
       const move = (dx: number) => fits(cur.m, cur.x + dx, cur.y) && ((cur.x += dx), (lock = Math.min(lock, 0.25)));
       if (p.has('left')) (move(-1), (das = 0));
       if (p.has('right')) (move(1), (das = 0));
-      const held = input.held.has('left') ? -1 : input.held.has('right') ? 1 : 0;
-      if (held) {
+      const hd = input.held.has('left') ? -1 : input.held.has('right') ? 1 : 0;
+      if (hd) {
         das += dt;
-        if (das > 0.17) (move(held), (das = 0.12));
+        if (das > 0.16) (move(hd), (das = 0.12));
       }
       if (p.has('a')) {
         const y = ghostY();
         game.score += (y - cur.y) * 2;
+        const cols = cur.m[0]!.length;
+        trail = { x: cur.x, y0: cur.y, y1: y, t: 1, w: cols };
         cur.y = y;
+        shake.kick(2.5);
+        held = false;
         return place();
       }
-      const gravity = input.held.has('down') ? 0.035 : Math.max(0.07, 0.8 - (level - 1) * 0.07);
+      const gravity = input.held.has('down') ? 0.035 : Math.max(0.06, 0.8 - (level - 1) * 0.07);
       fall += dt;
       if (fits(cur.m, cur.x, cur.y + 1)) {
         lock = 0;
@@ -114,55 +176,100 @@ export const create: CreateGame = (seed, theme) => {
           cur.y++;
           if (input.held.has('down')) game.score += 1;
         }
-      } else if ((lock += dt) > 0.5) place();
+      } else if ((lock += dt) > 0.5) {
+        held = false;
+        place();
+      }
     },
     draw(g: CanvasRenderingContext2D, t: number) {
+      const o = shake.offset();
       g.fillStyle = P.bg;
-      g.fillRect(0, 0, 250, 340);
+      g.fillRect(-10, -10, SW + 20, SH + 20);
+      g.save();
+      g.translate(o.x, o.y + landPulse * 1.5);
       g.fillStyle = P.panel;
-      roundRect(g, OX - 4, OY - 4, W * C + 8, H * C + 8, 8);
+      roundRect(g, OX - 4, OY - 4, W * C + 8, H * C + 8, 10);
       g.fill();
       g.fillStyle = P.grid;
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) g.fillRect(OX + x * C + C / 2 - 0.5, OY + y * C + C / 2 - 0.5, 1, 1);
-      const cell = (x: number, y: number, color: string, alpha = 1) => {
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) g.fillRect(OX + x * C + C / 2 - 0.75, OY + y * C + C / 2 - 0.75, 1.5, 1.5);
+      const cell = (x: number, y: number, color: string, alpha = 1, ox = OX, oy = OY, s = C) => {
         g.globalAlpha = alpha;
         g.fillStyle = color;
-        roundRect(g, OX + x * C + 0.5, OY + y * C + 0.5, C - 1, C - 1, 3);
+        roundRect(g, ox + x * s + 0.5, oy + y * s + 0.5, s - 1, s - 1, s * 0.2);
         g.fill();
-        g.fillStyle = 'rgba(255,255,255,0.25)';
-        g.fillRect(OX + x * C + 2, OY + y * C + 2, C - 5, 2);
+        g.fillStyle = 'rgba(255,255,255,0.28)';
+        g.fillRect(ox + x * s + 2.5, oy + y * s + 2.5, s - 6, 2.5);
+        g.fillStyle = 'rgba(0,0,0,0.15)';
+        g.fillRect(ox + x * s + 2.5, oy + y * s + s - 4, s - 5, 2);
         g.globalAlpha = 1;
       };
       board.forEach((row, y) =>
         row.forEach((v, x) => {
           if (!v) return;
-          const flash = clearing?.rows.includes(y);
-          cell(x, y, flash ? (Math.floor(t * 20) % 2 ? '#fff' : COLORS[v - 1]!) : COLORS[v - 1]!);
+          if (clearing?.rows.includes(y)) {
+            const k = clearing.t / 0.28;
+            g.globalAlpha = k;
+            g.fillStyle = '#fff';
+            const s = C * (0.4 + 0.6 * k);
+            roundRect(g, OX + x * C + (C - s) / 2, OY + y * C + (C - s) / 2, s, s, 3);
+            g.fill();
+            g.globalAlpha = 1;
+            return;
+          }
+          cell(x, y, COLORS[v - 1]!);
         }),
       );
+      if (trail) {
+        const grd = g.createLinearGradient(0, OY + trail.y0 * C, 0, OY + trail.y1 * C);
+        grd.addColorStop(0, 'rgba(255,255,255,0)');
+        grd.addColorStop(1, `rgba(255,255,255,${0.35 * trail.t})`);
+        g.fillStyle = grd;
+        g.fillRect(OX + trail.x * C, OY + trail.y0 * C, trail.w * C, (trail.y1 - trail.y0) * C);
+      }
       if (!clearing && !game.over) {
         const gy = ghostY();
-        cur.m.forEach((row, r) => row.forEach((v, c) => v && cell(cur.x + c, gy + r, COLORS[cur.k]!, 0.2)));
-        cur.m.forEach((row, r) => row.forEach((v, c) => v && cur.y + r >= 0 && cell(cur.x + c, cur.y + r, COLORS[cur.k]!)));
+        g.strokeStyle = COLORS[cur.k]!;
+        g.lineWidth = 1.5;
+        cur.m.forEach((row, r) =>
+          row.forEach((v, c) => {
+            if (!v) return;
+            g.globalAlpha = 0.45;
+            roundRect(g, OX + (cur.x + c) * C + 1.5, OY + (gy + r) * C + 1.5, C - 3, C - 3, 3);
+            g.stroke();
+            g.globalAlpha = 1;
+          }),
+        );
+        const flick = lock > 0 ? 0.65 + Math.sin(t * 30) * 0.35 : 1;
+        cur.m.forEach((row, r) => row.forEach((v, c) => v && cur.y + r >= 0 && cell(cur.x + c, cur.y + r, COLORS[cur.k]!, flick)));
       }
-      const sx = OX + W * C + 16;
-      text(g, 'NEXT', sx, OY + 4, 9, P.dim);
-      const nm = SHAPES[next]!;
-      nm.forEach((row, r) =>
-        row.forEach((v, c) => {
-          if (!v) return;
-          g.fillStyle = COLORS[next]!;
-          roundRect(g, sx + c * 11, OY + 16 + r * 11, 10, 10, 2);
-          g.fill();
-        }),
-      );
+      fx.draw(g);
+      pops.draw(g);
+      g.restore();
+      // side panel
+      const sx = OX + W * C + 14;
+      const mini = (k: number, x: number, y: number, s: number, alpha = 1) => {
+        const m = SHAPES[k]!;
+        const ox = x + (4 - m[0]!.length) * s * 0.5;
+        m.forEach((row, r) => row.forEach((v, c) => v && cell(c, r, COLORS[k]!, alpha, ox, y, s)));
+      };
+      text(g, 'HOLD', sx, OY + 2, 9, P.dim);
+      g.fillStyle = P.panel;
+      roundRect(g, sx - 4, OY + 12, 76, 38, 8);
+      g.fill();
+      if (hold !== null) mini(hold, sx + 2, OY + 18, 13, held ? 0.35 : 1);
+      text(g, 'NEXT', sx, OY + 66, 9, P.dim);
+      g.fillStyle = P.panel;
+      roundRect(g, sx - 4, OY + 76, 76, 116, 8);
+      g.fill();
+      queue.forEach((k, i) => mini(k, sx + 2 + (i ? 6 : 0), OY + 84 + i * 36, i ? 10 : 13, i ? 0.7 : 1));
       const stat = (label: string, v: string, y: number) => {
         text(g, label, sx, y, 9, P.dim);
-        text(g, v, sx, y + 14, 13, P.ink);
+        text(g, v, sx, y + 15, 14, P.ink);
       };
-      stat('SCORE', game.score.toLocaleString(), OY + 72);
-      stat('LINES', String(lines), OY + 112);
-      stat('LEVEL', String(level), OY + 152);
+      stat('SCORE', game.score.toLocaleString(), OY + 214);
+      stat('LINES', String(lines), OY + 256);
+      stat('LEVEL', String(level), OY + 298);
+      if (combo > 0) text(g, `COMBO ×${combo}`, sx, OY + 340, 10, P.accent);
     },
   };
   return game;

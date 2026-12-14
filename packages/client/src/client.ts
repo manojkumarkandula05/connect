@@ -427,7 +427,7 @@ export class ConnectClient extends Emitter<Events> {
       const content = parsed.data;
       const fromMe = env.senderUserId === me.userId;
       const groupId = 'groupId' in content && typeof content.groupId === 'string' ? content.groupId : undefined;
-      const peer = groupId ?? (fromMe && 'conversationWith' in content ? content.conversationWith : env.senderUserId);
+      const peer = groupId ?? ((fromMe && 'conversationWith' in content ? content.conversationWith : undefined) || env.senderUserId);
       this.emit('content', {
         peerUserId: peer,
         groupId,

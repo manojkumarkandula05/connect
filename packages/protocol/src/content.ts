@@ -153,9 +153,15 @@ export const ContentSchema = z.discriminatedUnion('t', [
     id: z.string().uuid(),
     session: z.string().uuid(),
     game: z.string().regex(/^[a-z0-9-]{1,32}$/),
-    action: z.enum(['invite', 'join', 'decline', 'start', 'score', 'finish', 'leave']),
+    action: z.enum(['invite', 'join', 'decline', 'start', 'score', 'finish', 'leave', 'move']),
     seed: z.number().int().nonnegative().optional(),
     score: z.number().int().nonnegative().max(1e9).optional(),
+    /** Set when the game is played in a group chat. */
+    groupId: z.string().uuid().optional(),
+    /** The 1:1 chat it belongs to (so the sender's other devices file it correctly). */
+    conversationWith: z.string().uuid().optional(),
+    /** Game-specific JSON: the player list on 'start', the moves played on 'move'. */
+    data: z.string().max(48_000).optional(),
     sentAt: z.number(),
   }),
   z.object({ t: z.literal('sos_ack'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number() }),

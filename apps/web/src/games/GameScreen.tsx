@@ -1,12 +1,14 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
-import { loadChunk } from '../lib/chunks';
+import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { loadChunk } from '../lib/chunks';
 import { client, useApp } from '../lib/engine';
 import { idbKV } from '../lib/idb';
-import { games, useGames } from '../lib/gameplay';
-import { gameMeta, type GameMeta } from './meta';
+import { games, playerName, useGames, type Session } from '../lib/gameplay';
+import { DEFAULT_KEYS, gameMeta, type Ctl, type GameMeta } from './meta';
 import { resolveColor, type CreateGame, type Game, type Input, type Key, type Theme } from './core';
+import type { BoardProps, Net, Seat } from './net';
 import { IconX } from '../ui/icons';
+import { Avatar } from '../ui/kit';
 
 const LOADERS: Record<string, () => Promise<{ create: CreateGame }>> = {
   hopquest: () => loadChunk(() => import('./hopquest')),
@@ -17,13 +19,28 @@ const LOADERS: Record<string, () => Promise<{ create: CreateGame }>> = {
   marbles: () => loadChunk(() => import('./marbles')),
   skyline: () => loadChunk(() => import('./skyline')),
   glowmaze: () => loadChunk(() => import('./glowmaze')),
+  flapjump: () => loadChunk(() => import('./flapjump')),
+  hoops: () => loadChunk(() => import('./hoops')),
+  cuppong: () => loadChunk(() => import('./cuppong')),
 };
-const Sudoku = lazy(() => loadChunk(() => import('./Sudoku')));
+const BOARDS: Record<string, ComponentType<BoardProps>> = {
+  sudoku: lazy(() => loadChunk(() => import('./Sudoku'))),
+  tictactoe: lazy(() => loadChunk(() => import('./TicTacToe'))),
+  fourrow: lazy(() => loadChunk(() => import('./FourRow'))),
+  dots: lazy(() => loadChunk(() => import('./Dots'))),
+  ludo: lazy(() => loadChunk(() => import('./Ludo'))),
+  bingo: lazy(() => loadChunk(() => import('./Bingo'))),
+  memory: lazy(() => loadChunk(() => import('./Memory'))),
+  npat: lazy(() => loadChunk(() => import('./Npat'))),
+  penfight: lazy(() => loadChunk(() => import('./PenFight'))),
+};
+
+const BOT_NAMES = ['Robo', 'Pixel', 'Nova', 'Echo', 'Byte', 'Zip', 'Kiwi'];
 
 /** Shown instead of a blank screen if a game can't load or stops with an error. */
 function GameError({ detail }: { detail?: string }) {
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-8 text-center">
+    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-white p-8 text-center dark:bg-ink-950">
       <div className="text-[16px] font-semibold">This game couldn’t start</div>
       <div className="max-w-xs text-[13.5px] muted">Reload CONNECT to get the latest version, then open the game again.{detail ? ` (${detail})` : ''}</div>
       <button className="btn-primary mt-1 !px-6" onClick={() => location.reload()}>
@@ -36,6 +53,9 @@ class GameBoundary extends Component<{ children: ReactNode }, { error?: string }
   state: { error?: string } = {};
   static getDerivedStateFromError(e: unknown) {
     return { error: e instanceof Error ? e.message : String(e) };
+  }
+  componentDidCatch(e: unknown) {
+    console.error(e);
   }
   render() {
     return this.state.error ? <GameError detail={this.state.error} /> : this.props.children;
@@ -55,16 +75,60 @@ export async function getBest(id: string) {
   return (await idbKV.get<number>(bestKey(id))) ?? 0;
 }
 
-/** Full-screen game, solo or a live race against a friend. */
+const isTouch = () => typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+
+function useViewport() {
+  const [v, setV] = useState({ w: window.innerWidth, h: window.innerHeight });
+  useEffect(() => {
+    const on = () => setV({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', on);
+    window.addEventListener('orientationchange', on);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', on);
+    return () => {
+      window.removeEventListener('resize', on);
+      window.removeEventListener('orientationchange', on);
+      vv?.removeEventListener('resize', on);
+    };
+  }, []);
+  return v;
+}
+
+/** Full screen on phones, in the game's own orientation (locked where the phone allows it). */
+function useImmersive(meta: GameMeta | undefined, touch: boolean) {
+  useEffect(() => {
+    if (!meta || !touch) return;
+    const el = document.documentElement;
+    let entered = false;
+    void (async () => {
+      try {
+        if (!document.fullscreenElement && el.requestFullscreen) {
+          await el.requestFullscreen({ navigationUI: 'hide' });
+          entered = true;
+        }
+        await (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.(meta.orientation);
+      } catch {
+        /* not allowed here (iPhone, desktop): the game turns itself instead */
+      }
+    })();
+    return () => {
+      try {
+        screen.orientation.unlock?.();
+      } catch {
+        /* nothing to undo */
+      }
+      if (entered && document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    };
+  }, [meta?.id, touch]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** Full-screen game: solo, a live race, or a shared table game with friends. */
 export function GameScreen() {
   const open = useGames((s) => s.open);
-  const [score, setScore] = useState(0);
-  const [over, setOver] = useState(false);
-  const [best, setBest] = useState(0);
-  const [run, setRun] = useState(0);
   const meta = open ? gameMeta(open.id) : undefined;
-  const race = open?.race;
-  const name = useApp((s) => (race ? (s.conversations.find((c) => c.peer === race.peer)?.name ?? 'Friend') : ''));
+  const [touch] = useState(isTouch);
+  const vp = useViewport();
+  useImmersive(meta, touch);
 
   // Tell friends what we're playing (only people who can see us online; can be turned off in Privacy).
   useEffect(() => {
@@ -75,22 +139,56 @@ export function GameScreen() {
 
   useEffect(() => {
     if (!open) return;
-    setScore(0);
-    setOver(false);
-    void getBest(open.id).then(setBest);
-  }, [open?.id, open?.seed, run]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (!open) return;
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && games.close();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && !document.pointerLockElement && games.close();
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [open]);
 
+  if (!open || !meta) return null;
+  // Phones: if the phone is held the other way and couldn't be locked, turn the game a quarter so it fills the screen.
+  const landscapeNow = vp.w > vp.h;
+  const rotate = touch && Math.min(vp.w, vp.h) < 620 && (meta.orientation === 'landscape') !== landscapeNow;
+  const W = rotate ? vp.h : vp.w;
+  const H = rotate ? vp.w : vp.h;
+  const layout: 'portrait' | 'landscape' = W > H ? 'landscape' : 'portrait';
+
+  return createPortal(
+    <div className="fixed inset-0 z-[65] animate-fade overflow-hidden bg-white dark:bg-ink-950" role="dialog" aria-label={meta.name}>
+      <div
+        className="absolute left-0 top-0 flex flex-col"
+        style={{
+          width: W,
+          height: H,
+          transformOrigin: '0 0',
+          transform: rotate ? `translateX(${vp.w}px) rotate(90deg)` : undefined,
+          paddingTop: rotate ? 0 : 'env(safe-area-inset-top)',
+          paddingBottom: rotate ? 0 : 'env(safe-area-inset-bottom)',
+          paddingLeft: rotate ? 0 : 'env(safe-area-inset-left)',
+          paddingRight: rotate ? 0 : 'env(safe-area-inset-right)',
+        }}
+      >
+        <Play key={`${open.id}-${open.s?.session ?? 'solo'}`} meta={meta} touch={touch} layout={layout} rotated={rotate} />
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean; layout: 'portrait' | 'landscape'; rotated: boolean }) {
+  const open = useGames((s) => s.open)!;
+  const s = open.s;
+  const [score, setScore] = useState(0);
+  const [over, setOver] = useState(false);
+  const [best, setBest] = useState(0);
+  const [run, setRun] = useState(0);
+  const [seed, setSeed] = useState(open.seed);
+  const [keysOpen, setKeysOpen] = useState(false);
+  useEffect(() => void getBest(meta.id).then(setBest), [meta.id, run]);
+
   // Race: send the score as it changes, at most a little more than once a second.
   const lastSent = useRef(0);
   useEffect(() => {
-    if (!race || race.phase !== 'playing' || over) return;
+    if (!s || meta.mode !== 'race' || s.phase !== 'playing' || over) return;
     const t = setTimeout(() => {
       if (score !== lastSent.current) {
         lastSent.current = score;
@@ -98,61 +196,78 @@ export function GameScreen() {
       }
     }, 800);
     return () => clearTimeout(t);
-  }, [score, race?.phase, over]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [score, s?.phase, over]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!open || !meta) return null;
-  const running = !over && (!race || race.phase === 'playing' || (race.phase === 'left' && !race.myDone));
+  const playing = !s || s.phase === 'playing' || (s.phase === 'done' && meta.mode === 'turn');
+  const running = !over && playing;
 
   const onOver = (final: number) => {
     setOver(true);
     setScore(final);
     if (final > best) {
       setBest(final);
-      void idbKV.set(bestKey(open.id), final);
+      void idbKV.set(bestKey(meta.id), final);
     }
-    if (race) games.finish(final);
+    if (s && meta.mode === 'race') games.finish(final);
+  };
+  const again = () => {
+    setOver(false);
+    setScore(0);
+    setSeed((x) => ((x * 1103515245 + 12345) >>> 1) || 7);
+    setRun((r) => r + 1);
   };
 
-  return createPortal(
-    <div className="fixed inset-0 z-[65] flex animate-fade flex-col bg-white pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] dark:bg-ink-950" role="dialog" aria-label={meta.name}>
-      <div className="flex h-14 shrink-0 items-center gap-2 px-2">
+  const compact = layout === 'landscape';
+  const others = s ? s.players.filter((p) => p !== s.me) : [];
+  return (
+    <>
+      <header className={`relative z-20 flex shrink-0 items-center gap-2 px-2 ${compact ? 'h-11' : 'h-14'}`}>
         <button className="icon-btn" onClick={() => games.close()} aria-label="Close game">
-          <IconX width={22} height={22} />
+          <IconX width={compact ? 19 : 22} height={compact ? 19 : 22} />
         </button>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[16px] font-semibold tracking-tight">{meta.name}</div>
-          <div className="text-[12px] muted">{race ? `Race with ${name}` : `Best ${best.toLocaleString()}`}</div>
+          <div className={`truncate font-semibold tracking-tight ${compact ? 'text-[14px]' : 'text-[16px]'}`}>{meta.name}</div>
+          {!compact && <div className="truncate text-[12px] muted">{s ? (s.group ? 'Group game' : `With ${playerName(s, others[0] ?? s.chat)}`) : meta.mode === 'turn' && meta.solo > 1 ? 'Against the computer' : `Best ${best.toLocaleString()}`}</div>}
         </div>
-        {race && (
-          <div className="flex items-center gap-1.5 rounded-full bg-black/[0.05] px-3 py-1.5 text-[12.5px] font-semibold tabular-nums dark:bg-white/[0.08]">
-            <span className="max-w-20 truncate opacity-60">{name}</span>
-            <span>{race.theirScore.toLocaleString()}</span>
-            {race.theirDone && <span className="opacity-60">✓</span>}
+        {s && meta.mode === 'race' && others.length > 0 && (
+          <div className="no-scrollbar flex max-w-[55%] gap-1.5 overflow-x-auto">
+            {others.map((p) => (
+              <div key={p} className={`flex shrink-0 items-center gap-1.5 rounded-full bg-black/[0.05] px-2.5 py-1 text-[12px] font-semibold tabular-nums dark:bg-white/[0.08] ${s.left.includes(p) ? 'opacity-40' : ''}`}>
+                <span className="max-w-16 truncate opacity-60">{playerName(s, p)}</span>
+                <span>{(s.scores[p] ?? 0).toLocaleString()}</span>
+                {s.done[p] && <span className="opacity-60">✓</span>}
+              </div>
+            ))}
           </div>
         )}
-        <div className="min-w-16 rounded-full bg-accent/15 px-3 py-1.5 text-center text-[13px] font-bold tabular-nums text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent">{score.toLocaleString()}</div>
-      </div>
+        {meta.kind === 'canvas' && !touch && meta.keys && (
+          <button className="rounded-full px-2.5 py-1.5 text-[12px] font-medium muted hover:bg-black/[0.05] dark:hover:bg-white/[0.06]" onClick={() => setKeysOpen(true)}>
+            Keys
+          </button>
+        )}
+        {meta.mode === 'race' && (
+          <div className="min-w-14 rounded-full bg-accent/15 px-3 py-1.5 text-center text-[13px] font-bold tabular-nums text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent">{score.toLocaleString()}</div>
+        )}
+      </header>
 
       <div className="relative min-h-0 flex-1">
-        {meta.id === 'sudoku' ? (
-          <GameBoundary key={`${open.seed}-${run}`}>
+        <GameBoundary key={`${seed}-${run}`}>
+          {meta.kind === 'canvas' ? (
+            <CanvasGame meta={meta} seed={s ? open.seed : seed} running={running} touch={touch} layout={layout} rotated={rotated} onScore={setScore} onOver={onOver} />
+          ) : (
             <Suspense fallback={<Loading />}>
-              <Sudoku seed={open.seed} running={running} onScore={setScore} onOver={onOver} />
+              <Board meta={meta} seed={s ? open.seed : seed} running={running} touch={touch} rotated={rotated} onScore={setScore} onOver={onOver} onAgain={again} />
             </Suspense>
-          </GameBoundary>
-        ) : (
-          <GameBoundary key={`${open.id}-${open.seed}-${run}`}>
-            <CanvasGame meta={meta} seed={open.seed} running={running} onScore={setScore} onOver={onOver} />
-          </GameBoundary>
-        )}
-        {race && <RaceOverlay name={name} over={over} />}
-        {!race && over && (
+          )}
+        </GameBoundary>
+        {s && <SessionOverlay s={s} meta={meta} over={over} />}
+        {!s && over && meta.mode === 'race' && (
           <Panel>
-            <div className="text-[13px] font-semibold uppercase tracking-wider muted">Game over</div>
+            <div className="text-[13px] font-semibold uppercase tracking-wider muted">{meta.id === 'sudoku' ? 'Solved' : 'Game over'}</div>
             <div className="mt-1 text-[40px] font-bold tabular-nums tracking-tight">{score.toLocaleString()}</div>
             <div className="text-[13px] muted">{score >= best && score > 0 ? 'New best!' : `Best ${best.toLocaleString()}`}</div>
             <div className="mt-5 flex gap-2">
-              <button className="btn-primary flex-1" onClick={() => (games.playSolo(open.id), setRun((r) => r + 1))}>
+              <button className="btn-primary flex-1" onClick={again}>
                 Play again
               </button>
               <button className="flex-1 rounded-full bg-black/[0.06] py-2.5 font-semibold dark:bg-white/10" onClick={() => games.close()}>
@@ -162,136 +277,277 @@ export function GameScreen() {
           </Panel>
         )}
       </div>
-    </div>,
-    document.body,
+      {keysOpen && <KeySettings meta={meta} onClose={() => setKeysOpen(false)} />}
+    </>
   );
+}
+
+/** Table and party games: a React component fed by the shared move lists (or computer players when alone). */
+function Board({ meta, seed, running, touch, rotated, onScore, onOver, onAgain }: { meta: GameMeta; seed: number; running: boolean; touch: boolean; rotated: boolean; onScore: (n: number) => void; onOver: (n: number) => void; onAgain: () => void }) {
+  const s = useGames((x) => x.open?.s);
+  const me = useApp((x) => x.me);
+  const [seats, setSeats] = useState(meta.solo);
+  const [soloLogs, setSoloLogs] = useState<unknown[][]>(() => Array.from({ length: meta.solo }, () => []));
+  useEffect(() => setSoloLogs(Array.from({ length: seats }, () => [])), [seed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const Comp = BOARDS[meta.id]!;
+
+  const net: Net = useMemo(() => {
+    if (!s) {
+      const list: Seat[] = soloLogs.map((_, i) => ({ id: i === 0 ? (me?.id ?? 'me') : `bot-${i}`, name: i === 0 ? 'You' : BOT_NAMES[i - 1]!, me: i === 0, bot: i > 0, left: false }));
+      return {
+        seed,
+        seats: list,
+        me: 0,
+        logs: soloLogs,
+        solo: true,
+        play: (m) => setSoloLogs((l) => l.map((x, i) => (i === 0 ? [...x, m] : x))),
+        bot: (seat, m) => setSoloLogs((l) => l.map((x, i) => (i === seat ? [...x, m] : x))),
+        over: () => undefined,
+        again: onAgain,
+        setSeats:
+          meta.mode === 'turn' && meta.players[1] > 2 && meta.solo > 1
+            ? (n) => {
+                const k = Math.max(2, Math.min(meta.players[1], n));
+                setSeats(k);
+                setSoloLogs(Array.from({ length: k }, () => []));
+              }
+            : undefined,
+      };
+    }
+    const list: Seat[] = s.players.map((id) => ({ id, name: playerName(s, id), me: id === s.me, bot: false, left: s.left.includes(id) }));
+    return {
+      seed: s.seed,
+      seats: list,
+      me: Math.max(0, s.players.indexOf(s.me)),
+      logs: s.players.map((id) => s.logs[id] ?? []),
+      solo: false,
+      play: (m) => games.move(m),
+      bot: () => undefined,
+      over: (r) => games.over(r.text),
+      again: () => void games.challenge(s.chat, meta.id),
+    };
+  }, [s, soloLogs, seed, me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (s && s.phase !== 'playing' && s.phase !== 'done') return null;
+  return <Comp key={`${seed}-${seats}`} seed={net.seed} running={running} onScore={onScore} onOver={onOver} net={net} touch={touch} rotated={rotated} />;
 }
 
 function Panel({ children }: { children: ReactNode }) {
   return (
-    <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/60 p-6 backdrop-blur-sm dark:bg-black/50">
-      <div className="w-full max-w-xs animate-pop rounded-[24px] bg-white p-6 text-center shadow-[0_24px_60px_-20px_rgba(0,0,0,0.45)] dark:bg-ink-900">{children}</div>
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-white/60 p-6 backdrop-blur-sm dark:bg-black/50">
+      <div className="max-h-full w-full max-w-xs animate-pop overflow-y-auto rounded-[24px] bg-white p-6 text-center shadow-[0_24px_60px_-20px_rgba(0,0,0,0.45)] dark:bg-ink-900">{children}</div>
     </div>
   );
 }
 
-function RaceOverlay({ name, over }: { name: string; over: boolean }) {
-  const open = useGames((s) => s.open)!;
-  const race = open.race!;
+function SessionOverlay({ s, meta, over }: { s: Session; meta: GameMeta; over: boolean }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    if (race.phase !== 'countdown') return;
+    if (s.phase !== 'countdown') return;
     const t = setInterval(() => setNow(Date.now()), 100);
     return () => clearInterval(t);
-  }, [race.phase]);
+  }, [s.phase]);
   useEffect(() => {
-    if (race.phase === 'countdown' && race.startsAt && now >= race.startsAt) games.started();
-  }, [now, race.phase, race.startsAt]);
+    if (s.phase === 'countdown' && s.startsAt && now >= s.startsAt) games.started();
+  }, [now, s.phase, s.startsAt]);
 
   const soloInstead = () => {
     games.close();
-    games.playSolo(open.id, open.seed);
+    games.playSolo(meta.id, s.seed);
   };
-  if (race.phase === 'waiting')
+  const host = s.host === s.me;
+  if (s.phase === 'lobby')
     return (
       <Panel>
         <div className="mx-auto mb-3 h-10 w-10 animate-spin rounded-full border-[3px] border-accent/25 border-t-accent" />
-        <div className="text-[17px] font-semibold">{race.host ? `Waiting for ${name}…` : `Starting with ${name}…`}</div>
-        <div className="mt-1 text-[13px] muted">{race.host ? 'Your challenge is in your chat with them.' : 'The game starts when they are ready.'}</div>
-        <button className="mt-5 w-full rounded-full bg-black/[0.06] py-2.5 font-semibold dark:bg-white/10" onClick={soloInstead}>
+        <div className="text-[17px] font-semibold">{host ? (s.group ? 'Waiting for friends to join' : `Waiting for ${playerName(s, s.chat)}…`) : `Waiting for ${playerName(s, s.host)} to start`}</div>
+        <div className="mt-1 text-[13px] muted">{host ? 'Your challenge is in the chat.' : 'The game starts when the host is ready.'}</div>
+        {s.group && (
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            {s.joined.map((p) => (
+              <span key={p} className="flex animate-pop items-center gap-1.5 rounded-full bg-black/[0.05] py-1 pl-1 pr-3 text-[12.5px] font-medium dark:bg-white/[0.07]">
+                <Avatar name={playerName(s, p)} size={22} userId={p} />
+                {playerName(s, p)}
+              </span>
+            ))}
+          </div>
+        )}
+        {host && s.group && (
+          <button className="btn-primary mt-5 w-full disabled:opacity-40" disabled={s.joined.length < s.min} onClick={() => games.start()}>
+            {s.joined.length < s.min ? `Need ${s.min - s.joined.length} more` : `Start with ${s.joined.length}`}
+          </button>
+        )}
+        <button className="mt-2 w-full rounded-full bg-black/[0.06] py-2.5 font-semibold dark:bg-white/10" onClick={soloInstead}>
           Play solo instead
         </button>
       </Panel>
     );
-  if (race.phase === 'countdown') {
-    const n = Math.max(1, Math.ceil(((race.startsAt ?? now) - now) / 1000));
-    return (
-      <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-        <div key={n} className="animate-pop text-[96px] font-black tabular-nums text-accent drop-shadow-[0_6px_20px_rgba(0,0,0,0.35)]">
-          {n}
-        </div>
-      </div>
-    );
-  }
-  if (race.phase === 'declined')
+  if (s.phase === 'cancelled')
     return (
       <Panel>
-        <div className="text-[17px] font-semibold">{name} can’t play right now</div>
+        <div className="text-[17px] font-semibold">{s.reason === 'declined' ? `${playerName(s, s.chat)} can’t play right now` : s.reason === 'full' ? 'This game started without you' : 'The host left the game'}</div>
         <button className="btn-primary mt-5 w-full" onClick={soloInstead}>
           Play solo
         </button>
       </Panel>
     );
-  if (over && race.phase !== 'done' && !race.theirDone)
+  if (s.phase === 'countdown') {
+    const n = Math.max(1, Math.ceil(((s.startsAt ?? now) - now) / 1000));
+    return (
+      <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2">
+        <div key={n} className="animate-pop text-[96px] font-black tabular-nums text-accent drop-shadow-[0_6px_20px_rgba(0,0,0,0.35)]">
+          {n}
+        </div>
+        <div className="rounded-full bg-black/60 px-4 py-1.5 text-[13px] font-medium text-white">{s.players.map((p) => playerName(s, p)).join(' · ')}</div>
+      </div>
+    );
+  }
+  if (meta.mode === 'turn') return null; // the board shows turns and the result itself
+
+  const ranked = [...s.players].sort((a, b) => (s.scores[b] ?? 0) - (s.scores[a] ?? 0));
+  if (s.phase === 'done')
+    return (
+      <Panel>
+        <div className="text-[34px]">{ranked[0] === s.me ? '🏆' : '🎯'}</div>
+        <div className="mt-1 text-[20px] font-bold">{s.result}</div>
+        <Standings s={s} ranked={ranked} />
+        <div className="mt-5 flex gap-2">
+          <button className="btn-primary flex-1" onClick={() => void games.challenge(s.chat, meta.id)}>
+            Rematch
+          </button>
+          <button className="flex-1 rounded-full bg-black/[0.06] py-2.5 font-semibold dark:bg-white/10" onClick={() => games.close()}>
+            Done
+          </button>
+        </div>
+      </Panel>
+    );
+  if (over)
     return (
       <Panel>
         <div className="text-[13px] font-semibold uppercase tracking-wider muted">Your score</div>
-        <div className="mt-1 text-[36px] font-bold tabular-nums">{race.myScore.toLocaleString()}</div>
-        <div className="mt-2 text-[14px] muted">
-          {name} is still playing · <span className="font-semibold tabular-nums">{race.theirScore.toLocaleString()}</span>
-        </div>
+        <div className="mt-1 text-[36px] font-bold tabular-nums">{(s.scores[s.me] ?? 0).toLocaleString()}</div>
+        <div className="mt-1 text-[13px] muted">Waiting for the others to finish…</div>
+        <Standings s={s} ranked={ranked} />
       </Panel>
     );
-  if (race.phase === 'done' || (over && race.theirDone)) {
-    const left = race.phase === 'left' || (race.theirDone && race.theirScore === 0 && race.myScore > 0 && race.phase !== 'done');
-    const won = race.myScore > race.theirScore || left;
-    const tie = !left && race.myScore === race.theirScore;
+  const gone = s.left.filter((p) => p !== s.me);
+  if (gone.length)
     return (
-      <Panel>
-        <div className="text-[34px]">{tie ? '🤝' : won ? '🏆' : '🎯'}</div>
-        <div className="mt-1 text-[20px] font-bold">{tie ? 'It’s a tie' : won ? 'You win!' : `${name} wins`}</div>
-        <div className="mt-3 grid grid-cols-2 gap-2 text-[13px]">
-          <div className="rounded-2xl bg-black/[0.04] p-3 dark:bg-white/[0.06]">
-            <div className="muted">You</div>
-            <div className="text-[20px] font-bold tabular-nums">{race.myScore.toLocaleString()}</div>
-          </div>
-          <div className="rounded-2xl bg-black/[0.04] p-3 dark:bg-white/[0.06]">
-            <div className="truncate muted">{name}</div>
-            <div className="text-[20px] font-bold tabular-nums">{left && race.theirScore === 0 ? '—' : race.theirScore.toLocaleString()}</div>
-          </div>
-        </div>
-        <button className="btn-primary mt-5 w-full" onClick={() => games.close()}>
-          Done
-        </button>
-      </Panel>
-    );
-  }
-  if (race.phase === 'left' && !over)
-    return (
-      <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
-        <div className="animate-pop rounded-full bg-black/70 px-4 py-1.5 text-[13px] font-medium text-white">{name} left the game · keep going</div>
+      <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center">
+        <div className="animate-pop rounded-full bg-black/70 px-4 py-1.5 text-[13px] font-medium text-white">{gone.map((p) => playerName(s, p)).join(', ')} left · keep going</div>
       </div>
     );
   return null;
 }
 
-const KEYMAP: Record<string, Key> = {
-  ArrowLeft: 'left', a: 'left', A: 'left',
-  ArrowRight: 'right', d: 'right', D: 'right',
-  ArrowUp: 'up', w: 'up', W: 'up',
-  ArrowDown: 'down', s: 'down', S: 'down',
-  ' ': 'a', Enter: 'a', z: 'a', Z: 'a', j: 'a', J: 'a',
-  x: 'b', X: 'b', Shift: 'b', k: 'b', K: 'b',
-};
+function Standings({ s, ranked }: { s: Session; ranked: string[] }) {
+  return (
+    <div className="mt-4 space-y-1.5 text-left">
+      {ranked.map((p, i) => (
+        <div key={p} className={`flex items-center gap-2.5 rounded-2xl px-3 py-2 ${p === s.me ? 'bg-accent/15' : 'bg-black/[0.04] dark:bg-white/[0.06]'}`}>
+          <span className="w-5 text-center text-[14px]">{['🥇', '🥈', '🥉'][i] ?? i + 1}</span>
+          <span className="min-w-0 flex-1 truncate text-[14px] font-medium">{playerName(s, p)}</span>
+          <span className="text-[14px] font-bold tabular-nums">{s.left.includes(p) && !s.done[p] ? 'left' : (s.scores[p] ?? 0).toLocaleString()}</span>
+          {!s.done[p] && !s.left.includes(p) && <span className="h-2 w-2 animate-pulse rounded-full bg-accent" title="still playing" />}
+        </div>
+      ))}
+    </div>
+  );
+}
 
-function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; seed: number; running: boolean; onScore: (n: number) => void; onOver: (n: number) => void }) {
+// ---------- Keys (desktop) ----------
+
+const keysKey = (id: string) => `games.keys.${id}`;
+function loadKeys(id: string): Record<string, Key> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(keysKey(id)) ?? 'null') as Record<string, Key> | null;
+    if (saved && typeof saved === 'object') return saved;
+  } catch {
+    /* fall back to defaults */
+  }
+  return DEFAULT_KEYS;
+}
+const keyLabel = (code: string) =>
+  ({ ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Space: 'Space', Enter: 'Enter', ShiftLeft: 'Shift', ShiftRight: 'R-Shift' })[code] ?? code.replace(/^Key|^Digit/, '');
+
+function KeySettings({ meta, onClose }: { meta: GameMeta; onClose: () => void }) {
+  const [map, setMap] = useState(() => loadKeys(meta.id));
+  const [waiting, setWaiting] = useState<Key | null>(null);
+  useEffect(() => {
+    if (!waiting) return;
+    const on = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape') return setWaiting(null);
+      const next: Record<string, Key> = {};
+      for (const [code, k] of Object.entries(map)) if (k !== waiting && code !== e.code) next[code] = k;
+      next[e.code] = waiting;
+      setMap(next);
+      localStorage.setItem(keysKey(meta.id), JSON.stringify(next));
+      setWaiting(null);
+    };
+    window.addEventListener('keydown', on, true);
+    return () => window.removeEventListener('keydown', on, true);
+  }, [waiting, map, meta.id]);
+  return (
+    <Panel>
+      <div className="text-[17px] font-semibold">Keys for {meta.name}</div>
+      <div className="mt-1 text-[12.5px] muted">Click an action, then press the key you want.</div>
+      <div className="mt-4 space-y-1.5 text-left">
+        {(Object.entries(meta.keys ?? {}) as [Key, string][]).map(([k, label]) => (
+          <button key={k} onClick={() => setWaiting(k)} className={`flex w-full items-center gap-2 rounded-2xl px-3 py-2 transition ${waiting === k ? 'bg-accent/20' : 'bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06]'}`}>
+            <span className="flex-1 text-[14px]">{label}</span>
+            {waiting === k ? (
+              <span className="text-[12.5px] font-semibold text-accent">Press a key…</span>
+            ) : (
+              Object.entries(map)
+                .filter(([, v]) => v === k)
+                .map(([code]) => (
+                  <kbd key={code} className="rounded-md border hairline bg-white px-1.5 py-0.5 text-[11.5px] font-semibold dark:bg-white/10">
+                    {keyLabel(code)}
+                  </kbd>
+                ))
+            )}
+          </button>
+        ))}
+      </div>
+      {meta.mouse && <div className="mt-3 text-[12.5px] muted">Mouse: {meta.mouse}</div>}
+      <div className="mt-5 flex gap-2">
+        <button
+          className="flex-1 rounded-full bg-black/[0.06] py-2.5 font-semibold dark:bg-white/10"
+          onClick={() => {
+            localStorage.removeItem(keysKey(meta.id));
+            setMap(DEFAULT_KEYS);
+          }}
+        >
+          Reset
+        </button>
+        <button className="btn-primary flex-1" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </Panel>
+  );
+}
+
+// ---------- Canvas games ----------
+
+function CanvasGame({ meta, seed, running, touch, layout, rotated, onScore, onOver }: { meta: GameMeta; seed: number; running: boolean; touch: boolean; layout: 'portrait' | 'landscape'; rotated: boolean; onScore: (n: number) => void; onOver: (n: number) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const game = useRef<Game | null>(null);
-  const input = useRef<Input>({ held: new Set(), pressed: new Set(), pointer: { x: 0, y: 0, down: false, tapped: false } });
+  const input = useRef<Input>({ held: new Set(), pressed: new Set(), pointer: { x: 0, y: 0, down: false, tapped: false }, look: 0, stick: { x: 0, y: 0 } });
   const runningRef = useRef(running);
   runningRef.current = running;
+  const [size, setSize] = useState({ w: meta.width, h: meta.height });
   const [scale, setScale] = useState(1);
-  // On-screen controls for everyone (mouse or touch). They hide once you use the keyboard, and come back if you click them.
-  const [keyboard, setKeyboard] = useState(() => localStorage.getItem('games.keyboard') === '1');
-  const useKeyboard = (on: boolean) => {
-    if (on === keyboard) return;
-    setKeyboard(on);
-    localStorage.setItem('games.keyboard', on ? '1' : '0');
-  };
+  const [bg, setBg] = useState<string | undefined>();
+  const [buttons, setButtons] = useState(() => touch || localStorage.getItem('games.buttons') === '1');
   const cb = useRef({ onScore, onOver });
   cb.current = { onScore, onOver };
   const [status, setStatus] = useState<'loading' | 'ready' | { error: string }>('loading');
+  const keys = useMemo(() => loadKeys(meta.id), [meta.id]);
+  const look = meta.id === 'bunker' && !touch;
 
   // Load the game and run its loop.
   useEffect(() => {
@@ -299,80 +555,92 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
     let alive = true;
     setStatus('loading');
     const fail = (e: unknown) => alive && setStatus({ error: e instanceof Error ? e.message : String(e) });
-    void LOADERS[meta.id]!().then(({ create }) => {
-      if (!alive || !canvas.current) return;
-      const theme: Theme = { accent: resolveColor('var(--accent)'), dark: document.documentElement.classList.contains('dark') };
-      const g = create(seed, theme);
-      setStatus('ready');
-      game.current = g;
-      let last = performance.now();
-      let lastScore = -1;
-      let ended = false;
-      const ctx = canvas.current!.getContext('2d')!;
-      const frame = (t: number) => {
-        if (!alive || !canvas.current) return;
-        try {
-          step(t);
-        } catch (e) {
-          console.error(e);
-          return fail(e); // stop the loop and say so, rather than freezing on a blank frame
+    void LOADERS[meta.id]!()
+      .then(({ create }) => {
+        if (!alive || !canvas.current || !box.current) return;
+        const theme: Theme = { accent: resolveColor('var(--accent)'), dark: document.documentElement.classList.contains('dark') };
+        // Stretchy games take the shape of the screen; the others keep theirs.
+        let w = meta.width;
+        let h = meta.height;
+        if (meta.flex) {
+          const bw = Math.max(100, box.current.clientWidth);
+          const bh = Math.max(100, box.current.clientHeight);
+          h = Math.round(Math.max(meta.height * 0.75, Math.min(meta.height * 1.45, (w * bh) / bw)));
         }
+        const g = create(seed, theme, { width: w, height: h });
+        setSize({ w: g.width, h: g.height });
+        setBg(g.bg);
+        setStatus('ready');
+        game.current = g;
+        let last = performance.now();
+        let lastScore = -1;
+        let ended = false;
+        const ctx = canvas.current.getContext('2d')!;
+        const frame = (t: number) => {
+          if (!alive || !canvas.current) return;
+          try {
+            step(t);
+          } catch (e) {
+            console.error(e);
+            return fail(e); // stop the loop and say so, rather than freezing on a blank frame
+          }
+          raf = requestAnimationFrame(frame);
+        };
+        const step = (t: number) => {
+          const dt = Math.min(0.05, (t - last) / 1000);
+          last = t;
+          if (runningRef.current && !g.over && document.visibilityState === 'visible') g.update(dt, input.current);
+          input.current.pressed.clear();
+          input.current.pointer.tapped = false;
+          input.current.pointer.released = false;
+          const c = canvas.current!;
+          const k = c.width / g.width || 1;
+          ctx.setTransform(k, 0, 0, k, 0, 0);
+          ctx.imageSmoothingEnabled = !!meta.flex;
+          g.draw(ctx, t / 1000);
+          if (g.score !== lastScore) cb.current.onScore((lastScore = g.score));
+          if (g.over && !ended) {
+            ended = true;
+            if (document.pointerLockElement) document.exitPointerLock();
+            cb.current.onOver(g.score);
+          }
+        };
         raf = requestAnimationFrame(frame);
-      };
-      const step = (t: number) => {
-        const dt = Math.min(0.05, (t - last) / 1000);
-        last = t;
-        if (runningRef.current && !g.over && document.visibilityState === 'visible') g.update(dt, input.current);
-        input.current.pressed.clear();
-        input.current.pointer.tapped = false;
-        const c = canvas.current!;
-        const dpr = Math.min(3, window.devicePixelRatio || 1);
-        const k = (c.width / g.width) || dpr;
-        ctx.setTransform(k, 0, 0, k, 0, 0);
-        ctx.imageSmoothingEnabled = false;
-        g.draw(ctx, t / 1000);
-        if (g.score !== lastScore) cb.current.onScore((lastScore = g.score));
-        if (g.over && !ended) {
-          ended = true;
-          cb.current.onOver(g.score);
-        }
-      };
-      raf = requestAnimationFrame(frame);
-    }).catch(fail);
+      })
+      .catch(fail);
     return () => {
       alive = false;
       cancelAnimationFrame(raf);
     };
-  }, [meta.id, seed]);
+  }, [meta.id, seed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fit the canvas to the space available, keeping its shape.
   useEffect(() => {
     const el = box.current!;
     const fit = () => {
-      const s = Math.max(0.1, Math.min((el.clientWidth - 16) / meta.width, (el.clientHeight - 16) / meta.height)); // minus the p-2 padding
+      const s = Math.max(0.1, Math.min(el.clientWidth / size.w, el.clientHeight / size.h));
       setScale(s);
       const dpr = Math.min(3, window.devicePixelRatio || 1);
-      canvas.current!.width = Math.round(meta.width * s * dpr);
-      canvas.current!.height = Math.round(meta.height * s * dpr);
+      canvas.current!.width = Math.round(size.w * s * dpr);
+      canvas.current!.height = Math.round(size.h * s * dpr);
     };
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [meta]);
+  }, [size]);
 
-  // Keyboard.
+  // Keyboard (desktop), with this game's own keys.
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      const k = KEYMAP[e.key];
+      const k = keys[e.code];
       if (!k || (e.target as HTMLElement)?.tagName === 'INPUT') return;
       e.preventDefault();
-      useKeyboard(true);
       if (!input.current.held.has(k)) input.current.pressed.add(k);
       input.current.held.add(k);
     };
     const up = (e: KeyboardEvent) => {
-      const k = KEYMAP[e.key];
+      const k = keys[e.code];
       if (k) input.current.held.delete(k);
     };
     const blur = () => input.current.held.clear();
@@ -384,86 +652,255 @@ function CanvasGame({ meta, seed, running, onScore, onOver }: { meta: GameMeta; 
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, [keyboard]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [keys]);
 
-  const toGame = (e: React.PointerEvent) => {
+  // Mouse-look (Bunker on desktop): the pointer is locked to the game while you play.
+  useEffect(() => {
+    if (!look) return;
+    const move = (e: MouseEvent) => {
+      if (document.pointerLockElement === canvas.current) input.current.look += e.movementX;
+    };
+    const down = (e: MouseEvent) => {
+      if (document.pointerLockElement === canvas.current && e.button === 0) input.current.pressed.add('a');
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mousedown', down);
+    return () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mousedown', down);
+      if (document.pointerLockElement) document.exitPointerLock();
+    };
+  }, [look]);
+
+  /** Screen point → game point, allowing for a game turned on its side. */
+  const toGame = (cx: number, cy: number) => {
     const r = canvas.current!.getBoundingClientRect();
-    return { x: ((e.clientX - r.left) / r.width) * meta.width, y: ((e.clientY - r.top) / r.height) * meta.height };
+    if (rotated) return { x: ((cy - r.top) / r.height) * size.w, y: ((r.right - cx) / r.width) * size.h };
+    return { x: ((cx - r.left) / r.width) * size.w, y: ((cy - r.top) / r.height) * size.h };
   };
   const swipe = useRef<{ x: number; y: number } | null>(null);
-
   const press = (k: Key, on: boolean) => {
+    const i = input.current;
     if (on) {
-      if (!input.current.held.has(k)) input.current.pressed.add(k);
-      input.current.held.add(k);
-      navigator.vibrate?.(6);
-    } else input.current.held.delete(k);
+      if (!i.held.has(k)) i.pressed.add(k);
+      i.held.add(k);
+      navigator.vibrate?.(8);
+    } else i.held.delete(k);
   };
+
+  const ctl = meta.controls;
+  const showPad = buttons && ctl && (ctl.left.length > 0 || ctl.right.length > 0);
+  const side = (items: Ctl[], align: 'start' | 'end') => {
+    const el = (c: Ctl, i: number) => <Control key={i} c={c} press={press} input={input} rotated={rotated} />;
+    if (layout === 'landscape')
+      return <div className="flex flex-col items-center justify-center gap-3">{items.map(el)}</div>;
+    // Portrait: the main control sits at the outer edge; small buttons stack in a column beside it, so the pad fits narrow phones.
+    const small = items.filter((c) => c.kind === 'button' && c.size !== 'big');
+    const main = items.filter((c) => !small.includes(c));
+    const column = small.length > 0 && <div className="flex flex-col items-center gap-2">{small.map((c) => el(c, items.indexOf(c)))}</div>;
+    return (
+      <div className={`flex items-center gap-2.5 ${align === 'end' ? 'flex-row-reverse' : ''}`}>
+        {main.map((c) => el(c, items.indexOf(c)))}
+        {column}
+      </div>
+    );
+  };
+
+  const canvasEl = (
+    <div ref={box} className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center">
+      {status === 'loading' && <Loading />}
+      {typeof status === 'object' && <GameError detail={status.error} />}
+      <canvas
+        ref={canvas}
+        className={layout === 'landscape' || meta.flex ? '' : 'rounded-[10px]'}
+        style={{ width: size.w * scale, height: size.h * scale, touchAction: 'none', imageRendering: meta.flex ? 'auto' : 'pixelated' }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          input.current.pressed.add('b');
+        }}
+        onPointerDown={(e) => {
+          if (look && document.pointerLockElement !== canvas.current) {
+            void (canvas.current!.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => undefined);
+            return;
+          }
+          if (e.button === 2) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const p = toGame(e.clientX, e.clientY);
+          Object.assign(input.current.pointer, p, { down: true, tapped: true, startX: p.x, startY: p.y, startT: performance.now() });
+          swipe.current = { x: e.clientX, y: e.clientY };
+        }}
+        onPointerMove={(e) => Object.assign(input.current.pointer, toGame(e.clientX, e.clientY))}
+        onPointerUp={(e) => {
+          const i = input.current;
+          if (!i.pointer.down) return;
+          Object.assign(i.pointer, toGame(e.clientX, e.clientY), { down: false, released: true });
+          const st = swipe.current;
+          swipe.current = null;
+          if (!st || !ctl || ctl.tap === 'pointer') return;
+          let dx = e.clientX - st.x;
+          let dy = e.clientY - st.y;
+          if (rotated) [dx, dy] = [dy, -dx];
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) {
+            if (ctl.tap) i.pressed.add(ctl.tap);
+            return;
+          }
+          if (ctl.swipe) i.pressed.add(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up');
+        }}
+        onPointerCancel={() => {
+          input.current.pointer.down = false;
+          swipe.current = null;
+        }}
+      />
+      {look && status === 'ready' && <LookHint canvas={canvas} />}
+    </div>
+  );
+
+  return (
+    <div className="absolute inset-0 flex flex-col" style={{ background: bg }}>
+      {showPad && layout === 'landscape' ? (
+        <div className="flex min-h-0 flex-1 items-stretch">
+          <div className="flex w-[150px] shrink-0 items-center justify-center px-2">{side(ctl!.left, 'start')}</div>
+          {canvasEl}
+          <div className="flex w-[150px] shrink-0 items-center justify-center px-2">{side(ctl!.right, 'end')}</div>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 p-1.5">{canvasEl}</div>
+      )}
+      {showPad && layout === 'portrait' && (
+        <div className="flex shrink-0 items-center justify-between gap-2 px-3 pb-4 pt-2" style={{ minHeight: 150 }}>
+          {side(ctl!.left, 'start')}
+          {side(ctl!.right, 'end')}
+        </div>
+      )}
+      {!touch && (
+        <div className="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 px-3 pb-2 pt-1 text-[11.5px]">
+          <span className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full bg-black/55 px-3 py-1 text-white/85">
+            {(Object.entries(meta.keys ?? {}) as [Key, string][]).map(([k, label]) => {
+              const codes = Object.entries(keys)
+                .filter(([, v]) => v === k)
+                .map(([c]) => keyLabel(c))
+                .slice(0, 2);
+              return codes.length ? (
+                <span key={k}>
+                  <b className="font-semibold text-white">{codes.join(' / ')}</b> {label}
+                </span>
+              ) : null;
+            })}
+            {meta.mouse && <span>🖱 {meta.mouse}</span>}
+            {ctl && (ctl.left.length > 0 || ctl.right.length > 0) && (
+              <button
+                className="font-semibold text-white underline-offset-2 hover:underline"
+                onClick={() => {
+                  setButtons((b) => !b);
+                  localStorage.setItem('games.buttons', buttons ? '0' : '1');
+                }}
+              >
+                {buttons ? 'Hide buttons' : 'Show buttons'}
+              </button>
+            )}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LookHint({ canvas }: { canvas: React.RefObject<HTMLCanvasElement | null> }) {
+  const [locked, setLocked] = useState(false);
+  useEffect(() => {
+    const on = () => setLocked(document.pointerLockElement === canvas.current);
+    document.addEventListener('pointerlockchange', on);
+    return () => document.removeEventListener('pointerlockchange', on);
+  }, [canvas]);
+  if (locked) return null;
+  return <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/65 px-3 py-1 text-[12px] font-medium text-white">Click the game to aim with the mouse · Esc frees it</div>;
+}
+
+function Control({ c, press, input, rotated }: { c: Ctl; press: (k: Key, on: boolean) => void; input: React.RefObject<Input>; rotated: boolean }) {
+  const base = 'grid select-none place-items-center rounded-full bg-black/[0.07] text-ink-700 shadow-[inset_0_-2px_0_rgba(0,0,0,0.08)] transition active:scale-90 active:bg-accent/35 dark:bg-white/[0.1] dark:text-ink-100';
   const btn = (k: Key, label: ReactNode, cls: string) => (
     <button
-      className={`grid select-none place-items-center rounded-full bg-black/[0.06] text-ink-700 transition active:scale-90 active:bg-accent/30 dark:bg-white/[0.08] dark:text-ink-100 ${cls}`}
+      key={k}
+      className={`${base} ${cls}`}
       style={{ touchAction: 'none' }}
       onPointerDown={(e) => (e.preventDefault(), e.currentTarget.setPointerCapture(e.pointerId), press(k, true))}
       onPointerUp={() => press(k, false)}
       onPointerCancel={() => press(k, false)}
       onContextMenu={(e) => e.preventDefault()}
-      aria-label={k}
+      aria-label={typeof label === 'string' ? label : k}
     >
       {label}
     </button>
   );
-
-  return (
-    <div className="flex h-full flex-col">
-      <div ref={box} className="relative flex min-h-0 flex-1 items-center justify-center p-2">
-        {status === 'loading' && <Loading />}
-        {typeof status === 'object' && <GameError detail={status.error} />}
-        <canvas
-          ref={canvas}
-          className="rounded-[14px] shadow-[0_10px_40px_-18px_rgba(0,0,0,0.5)]"
-          style={{ width: meta.width * scale, height: meta.height * scale, touchAction: 'none', imageRendering: 'pixelated' }}
-          onPointerDown={(e) => {
-            const p = toGame(e);
-            Object.assign(input.current.pointer, p, { down: true, tapped: true });
-            swipe.current = { x: e.clientX, y: e.clientY };
-          }}
-          onPointerMove={(e) => Object.assign(input.current.pointer, toGame(e))}
-          onPointerUp={(e) => {
-            input.current.pointer.down = false;
-            const s = swipe.current;
-            swipe.current = null;
-            if (!s || meta.controls !== 'dpad') return;
-            const dx = e.clientX - s.x;
-            const dy = e.clientY - s.y;
-            if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return input.current.pressed.add(meta.tap ?? 'a');
-            input.current.pressed.add(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up');
-          }}
-        />
+  if (c.kind === 'dpad')
+    return (
+      <div className="grid grid-cols-3 grid-rows-3 gap-1.5" style={{ width: 150, height: 150 }}>
+        <span />
+        {btn('up', '▲', 'h-full w-full text-[15px]')}
+        <span />
+        {btn('left', '◀', 'h-full w-full text-[15px]')}
+        <span />
+        {btn('right', '▶', 'h-full w-full text-[15px]')}
+        <span />
+        {btn('down', '▼', 'h-full w-full text-[15px]')}
+        <span />
       </div>
-      {meta.controls === 'dpad' && keyboard && (
-        <button className="mx-auto mb-3 shrink-0 rounded-full px-3 py-1 text-[12px] muted hover:bg-black/[0.05] dark:hover:bg-white/[0.06]" onClick={() => useKeyboard(false)}>
-          Arrow keys to move · Space = A · X = B · show buttons
-        </button>
-      )}
-      {meta.controls === 'dpad' && !keyboard && (
-        <div className="flex shrink-0 items-center justify-between px-6 pb-4 pt-1">
-          <div className="grid grid-cols-3 grid-rows-3 gap-1.5" style={{ width: 156, height: 156 }}>
-            <span />
-            {btn('up', '▲', 'h-full w-full text-[15px]')}
-            <span />
-            {btn('left', '◀', 'h-full w-full text-[15px]')}
-            <span />
-            {btn('right', '▶', 'h-full w-full text-[15px]')}
-            <span />
-            {btn('down', '▼', 'h-full w-full text-[15px]')}
-            <span />
-          </div>
-          <div className="flex items-end gap-3">
-            {btn('b', 'B', 'h-14 w-14 text-[16px] font-bold')}
-            {btn('a', 'A', 'mb-8 h-[72px] w-[72px] bg-accent/20 text-[20px] font-bold text-[color-mix(in_oklab,var(--accent)_65%,black)] dark:text-accent')}
-          </div>
-        </div>
-      )}
+    );
+  if (c.kind === 'lr')
+    return (
+      <div className="flex gap-2">
+        {btn('left', '◀', 'h-[62px] w-[62px] text-[18px]')}
+        {btn('right', '▶', 'h-[62px] w-[62px] text-[18px]')}
+      </div>
+    );
+  if (c.kind === 'stick') return <Stick input={input} rotated={rotated} />;
+  const big = c.size === 'big';
+  return btn(c.key, c.label, `${big ? 'h-[78px] w-[78px] bg-accent/25 text-[14px] text-[color-mix(in_oklab,var(--accent)_60%,black)] dark:text-accent' : 'h-[54px] w-[54px] text-[11px]'} font-bold tracking-wide`);
+}
+
+/** Analog thumb-stick: sets the arrow keys (and the analog value) from how far you push. */
+function Stick({ input, rotated }: { input: React.RefObject<Input>; rotated: boolean }) {
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const ref = useRef<HTMLDivElement>(null);
+  const R = 52;
+  const set = (x: number, y: number) => {
+    const i = input.current!;
+    i.stick = { x, y };
+    const dirs: [Key, boolean][] = [
+      ['left', x < -0.35],
+      ['right', x > 0.35],
+      ['up', y < -0.35],
+      ['down', y > 0.35],
+    ];
+    for (const [k, on] of dirs) {
+      if (on && !i.held.has(k)) (i.held.add(k), i.pressed.add(k));
+      if (!on) i.held.delete(k);
+    }
+  };
+  const move = (e: React.PointerEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    let dx = e.clientX - (r.left + r.width / 2);
+    let dy = e.clientY - (r.top + r.height / 2);
+    if (rotated) [dx, dy] = [dy, -dx]; // into the game's own (turned) directions
+    const d = Math.hypot(dx, dy);
+    if (d > R) ((dx *= R / d), (dy *= R / d));
+    setKnob({ x: dx, y: dy });
+    set(dx / R, dy / R);
+  };
+  const end = () => {
+    setKnob({ x: 0, y: 0 });
+    set(0, 0);
+  };
+  return (
+    <div
+      ref={ref}
+      className="relative grid h-[132px] w-[132px] touch-none select-none place-items-center rounded-full bg-black/[0.06] shadow-[inset_0_2px_10px_rgba(0,0,0,0.12)] dark:bg-white/[0.07]"
+      onPointerDown={(e) => (e.currentTarget.setPointerCapture(e.pointerId), move(e))}
+      onPointerMove={(e) => e.buttons && move(e)}
+      onPointerUp={end}
+      onPointerCancel={end}
+    >
+      <div className="h-[58px] w-[58px] rounded-full bg-white shadow-[0_6px_16px_-6px_rgba(0,0,0,0.5)] dark:bg-ink-700" style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }} />
     </div>
   );
 }

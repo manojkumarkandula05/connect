@@ -1,4 +1,4 @@
-import { clamp, rng, roundRect, text, type CreateGame, type Input } from './core';
+import { clamp, particles, popups, rng, roundRect, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { moveBody, overlap } from './platform';
 import { palette } from './palette';
 
@@ -7,7 +7,16 @@ export const create: CreateGame = (seed, theme) => {
   const P = palette(theme);
   const T = 16;
   const ROWS = 14;
-  const VW = 256;
+  const VW = 400;
+  const fx = particles();
+  const pops = popups();
+  const shake = shaker();
+  let coins: { x: number; y: number; taken: boolean }[] = [];
+  let starCrates = new Set<string>();
+  let star: { x: number; y: number; vx: number; vy: number; w: number; h: number } | null = null;
+  let power = 0;
+  let coinCount = 0;
+  let wasGround = true;
   const VH = 224;
   let level = 1;
   let cols = 0;
@@ -34,6 +43,13 @@ export const create: CreateGame = (seed, theme) => {
     tiles = Array.from({ length: ROWS }, () => Array(cols).fill(0));
     gems = [];
     beetles = [];
+    coins = [];
+    starCrates = new Set();
+    star = null;
+    power = 0;
+    const arc = (x0: number, len: number, top: number) => {
+      for (let i = 0; i < len; i++) coins.push({ x: (x0 + i) * T + 5, y: (top - 2) * T - Math.sin((i / Math.max(1, len - 1)) * Math.PI) * 26, taken: false });
+    };
     clouds = Array.from({ length: 12 }, () => ({ x: R.int(0, cols * T), y: R.int(10, 70), w: R.int(24, 48) }));
     let h = 12;
     const fill = (x: number, top: number) => {
@@ -44,11 +60,15 @@ export const create: CreateGame = (seed, theme) => {
     while (x < cols - 16) {
       const kind = R.int(0, 9);
       if (kind <= 1) {
-        x += R.int(2, 3); // gap: always clearable at walking speed
+        const gap = R.int(2, 3); // gap: always clearable at walking speed
+        arc(x - 1, gap + 2, h);
+        x += gap;
         for (let i = 0; i < 3; i++) fill(x++, h); // and a landing wide enough to stop on
       } else if (kind <= 3) {
         h = clamp(h + R.pick([-2, -1, 1, 2]), 8, 12);
-        for (let i = 0; i < R.int(4, 7); i++) fill(x++, h);
+        const n = R.int(4, 7);
+        if (R.chance(0.5)) for (let i = 1; i < n - 1; i++) coins.push({ x: (x + i) * T + 5, y: (h - 2) * T + 2, taken: false });
+        for (let i = 0; i < n; i++) fill(x++, h);
       } else if (kind <= 5) {
         // floating row of bricks with crates
         const len = R.int(4, 6);
@@ -56,6 +76,7 @@ export const create: CreateGame = (seed, theme) => {
         for (let i = 0; i < len; i++) {
           fill(x + i, h);
           tiles[row]![x + i] = R.chance(0.35) ? 3 : 2;
+          if (tiles[row]![x + i] === 3 && R.chance(0.22)) starCrates.add(`${x + i},${row}`);
         }
         if (R.chance(0.5)) for (let i = 1; i < len - 1; i++) gems.push({ x: (x + i) * T + 4, y: (row - 2) * T + 4, taken: false });
         x += len;
@@ -98,20 +119,29 @@ export const create: CreateGame = (seed, theme) => {
   };
   const solid = (tx: number, ty: number) => tx < 0 || (ty >= 0 && ty < ROWS && tiles[ty]![tx]! > 0);
   const die = () => {
+    fx.burst(hero.x + 5, hero.y + 7, [P.accent, P.danger, '#fff'], 24, 140, { life: 0.8 });
+    shake.kick(7);
+    navigator.vibrate?.(80);
+    power = 0;
     lives--;
     if (lives <= 0) game.over = true;
     else respawn();
   };
   build();
 
-  const game = {
+  const game: Game & { progress: number; level: number } = {
     width: VW,
     height: VH,
     score: 0,
     over: false,
     progress: 0,
     level: 1,
+    bg: theme.dark ? '#172433' : '#bfe3f7',
     update(dt: number, input: Input) {
+      fx.update(dt);
+      pops.update(dt);
+      shake.update(dt);
+      power = Math.max(0, power - dt);
       if (won > 0) {
         if ((won -= dt) <= 0) {
           level++;
@@ -127,7 +157,8 @@ export const create: CreateGame = (seed, theme) => {
       hurt = Math.max(0, hurt - dt);
       const dir = (input.held.has('right') ? 1 : 0) - (input.held.has('left') ? 1 : 0);
       const run = input.held.has('b');
-      const max = run ? 130 : 85;
+      const max = (run ? 130 : 85) * (power ? 1.25 : 1);
+      if (power && Math.abs(hero.vx) > 20) fx.burst(hero.x + 5, hero.y + 8, [P.gold, P.pink, P.blue], 1, 20, { g: 0, life: 0.35 });
       if (dir) {
         face = dir;
         hero.vx += dir * (ground ? 600 : 380) * dt;
@@ -140,6 +171,7 @@ export const create: CreateGame = (seed, theme) => {
         jumpBuffer = 0;
         hero.vy = -250;
         jumpHold = 0.22;
+        fx.burst(hero.x + 5, hero.y + hero.h, theme.dark ? '#9b8366' : '#d2b48c', 4, 40, { g: 100, life: 0.35 });
       }
       if (jumpHold > 0 && jump) {
         hero.vy -= 520 * dt;
@@ -147,22 +179,57 @@ export const create: CreateGame = (seed, theme) => {
       } else jumpHold = 0;
       hero.vy = Math.min(420, hero.vy + 900 * dt);
       const r = moveBody(hero, dt, solid, T);
+      if (r.ground && !wasGround && hero.vy > 250) fx.burst(hero.x + 5, hero.y + hero.h, theme.dark ? '#9b8366' : '#d2b48c', 6, 50, { g: 100, life: 0.35 });
       ground = r.ground;
+      wasGround = ground;
       if (r.ground) hero.vy = 0;
       if (r.head) {
         const v = tiles[r.head.ty]![r.head.tx];
         if (v === 3) {
           tiles[r.head.ty]![r.head.tx] = 4;
-          game.score += 100;
-          gems.push({ x: r.head.tx * T + 4, y: (r.head.ty - 1) * T, taken: true, pop: 0.6 });
+          shake.kick(2);
+          fx.burst(r.head.tx * T + 8, r.head.ty * T, [P.gold, '#fff'], 8, 80, { up: 60 });
+          if (starCrates.has(`${r.head.tx},${r.head.ty}`)) star = { x: r.head.tx * T + 2, y: (r.head.ty - 1) * T, vx: 55, vy: -220, w: 12, h: 12 };
+          else {
+            game.score += 100;
+            gems.push({ x: r.head.tx * T + 4, y: (r.head.ty - 1) * T, taken: true, pop: 0.6 });
+            pops.add(r.head.tx * T + 8, r.head.ty * T - 16, '+100', P.blue, 9);
+          }
         }
       }
       if (hero.y > ROWS * T + 30) return die();
+      if (star) {
+        star.vy = Math.min(400, star.vy + 700 * dt);
+        const pv = star.vx;
+        const sr = moveBody(star, dt, solid, T);
+        if (sr.wall) star.vx = -pv;
+        if (sr.ground) star.vy = -230;
+        if (star.y > ROWS * T + 30) star = null;
+        else if (overlap(hero, star)) {
+          power = 6;
+          game.score += 500;
+          pops.add(star.x, star.y - 10, 'STAR POWER!', P.gold, 11);
+          fx.burst(star.x + 6, star.y + 6, [P.gold, '#fff', P.pink], 30, 160, { shape: 'star' });
+          star = null;
+        }
+      }
+      for (const c of coins)
+        if (!c.taken && Math.abs(c.x + 3 - (hero.x + 5.5)) < 9 && Math.abs(c.y + 4 - (hero.y + 7)) < 11) {
+          c.taken = true;
+          coinCount++;
+          game.score += 20;
+          fx.burst(c.x + 3, c.y + 4, [P.gold, '#fff3bf'], 5, 60, { life: 0.4 });
+          if (coinCount % 50 === 0) {
+            lives++;
+            pops.add(hero.x, hero.y - 20, '1 UP', P.accent, 11);
+          }
+        }
       for (const gm of gems) {
         if (gm.pop !== undefined) gm.pop -= dt;
         if (!gm.taken && overlap(hero, { x: gm.x, y: gm.y, w: 8, h: 8 })) {
           gm.taken = true;
           game.score += 50;
+          fx.burst(gm.x + 4, gm.y + 4, [P.blue, '#fff'], 8, 70);
         }
       }
       for (const b of beetles) {
@@ -185,12 +252,23 @@ export const create: CreateGame = (seed, theme) => {
           if (!solid(ahead, Math.floor((b.y + b.h + 2) / T))) b.vx = -b.vx;
         }
         if (b.y > ROWS * T + 30) b.dead = -1;
+        if (overlap(hero, b) && power) {
+          b.dead = -1;
+          game.score += 200;
+          fx.burst(b.x + 6, b.y + 5, ['#8a3d2a', P.gold], 12, 120);
+          pops.add(b.x, b.y - 10, '+200', P.gold, 9);
+          shake.kick(2);
+          continue;
+        }
         if (overlap(hero, b)) {
           // Landing on top squashes it; only a solid touch from the side hurts (the hurt box is a little smaller than the art).
           if (hero.vy > 0 && hero.y + hero.h - b.y < 10) {
             b.dead = 0.4;
             hero.vy = -200;
             game.score += 150;
+            fx.burst(b.x + 6, b.y + 8, ['#fff', '#8a3d2a'], 8, 70);
+            pops.add(b.x + 6, b.y - 8, '+150', P.ink, 9);
+            shake.kick(1.5);
           } else if (!hurt && overlap({ x: hero.x + 2, y: hero.y + 2, w: hero.w - 4, h: hero.h - 3 }, { x: b.x + 2, y: b.y + 3, w: b.w - 4, h: b.h - 3 })) return die();
         }
       }
@@ -200,6 +278,7 @@ export const create: CreateGame = (seed, theme) => {
       if (hero.x >= beacon) {
         game.score += Math.floor(time) * 5 + 500;
         won = 2;
+        fx.burst(beacon + 3, topAt(beacon + 4) - 70, [P.gold, '#fff', P.accent, P.pink], 50, 180, { shape: 'star', life: 1.3 });
       }
       cam = clamp(hero.x - VW * 0.4, 0, cols * T - VW);
       game.progress = hero.x / beacon;
@@ -224,8 +303,9 @@ export const create: CreateGame = (seed, theme) => {
         g.ellipse(hx + 50, 200, 60, 55, 0, Math.PI, 0);
         g.fill();
       }
+      const so = shake.offset();
       g.save();
-      g.translate(-Math.round(cam), 0);
+      g.translate(-Math.round(cam) + so.x, so.y);
       const x0 = Math.floor(cam / T);
       for (let ty = 0; ty < ROWS; ty++)
         for (let tx = x0; tx <= x0 + VW / T + 1; tx++) {
@@ -278,6 +358,32 @@ export const create: CreateGame = (seed, theme) => {
         g.fillStyle = 'rgba(255,255,255,0.7)';
         g.fillRect(gm.x + 3, y + 2, 2, 2);
       }
+      for (const c of coins) {
+        if (c.taken || c.x < cam - 10 || c.x > cam + VW + 10) continue;
+        const w = Math.abs(Math.cos(t * 4 + c.x * 0.05)) * 3.5 + 0.8;
+        g.fillStyle = P.gold;
+        g.beginPath();
+        g.ellipse(c.x + 3, c.y + 4, w, 4.5, 0, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = 'rgba(255,255,255,0.6)';
+        g.fillRect(c.x + 2.5, c.y + 1.5, 1, 3);
+      }
+      if (star) {
+        g.save();
+        g.translate(star.x + 6, star.y + 6);
+        g.rotate(t * 5);
+        g.fillStyle = P.gold;
+        g.shadowColor = P.gold;
+        g.shadowBlur = 8;
+        g.beginPath();
+        for (let k = 0; k < 10; k++) {
+          const a = (k * Math.PI) / 5 - Math.PI / 2;
+          const rr = k % 2 ? 3 : 7;
+          g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        }
+        g.fill();
+        g.restore();
+      }
       for (const b of beetles) {
         if (b.dead < 0) continue;
         g.fillStyle = theme.dark ? '#c86a4a' : '#8a3d2a';
@@ -312,8 +418,13 @@ export const create: CreateGame = (seed, theme) => {
         g.beginPath();
         g.arc(hx + 5.5, hy + 5, 5, 0, Math.PI * 2);
         g.fill();
-        g.fillStyle = P.accent;
+        if (power) {
+          g.shadowColor = ['#ffd43b', '#ff6b9d', '#5ab0ff'][Math.floor(t * 12) % 3]!;
+          g.shadowBlur = 10;
+        }
+        g.fillStyle = power ? ['#ffd43b', '#ff6b9d', '#5ab0ff'][Math.floor(t * 12) % 3]! : P.accent;
         g.fillRect(hx, hy + 8, 11, 6);
+        g.shadowBlur = 0;
         g.fillStyle = P.danger;
         g.fillRect(hx + 1, hy + 8, 9, 2);
         g.fillRect(hx + (face > 0 ? -3 : 10), hy + 8 + (Math.floor(t * 8) % 2), 4, 2);
@@ -323,8 +434,12 @@ export const create: CreateGame = (seed, theme) => {
         g.fillRect(hx + 2 + step, hy + 13, 3, 1);
         g.fillRect(hx + 6 - step, hy + 13, 3, 1);
       }
+      fx.draw(g);
+      pops.draw(g);
       g.restore();
       text(g, `WORLD ${level}`, 8, 10, 9, P.ink);
+      text(g, `● ${coinCount}`, 80, 10, 9, P.gold);
+      if (power) text(g, `★ ${power.toFixed(1)}`, VW / 2 + 60, 10, 9, P.gold);
       text(g, `⏱ ${Math.ceil(time)}`, VW / 2, 10, 9, P.ink, 'center');
       text(g, '♥'.repeat(Math.max(0, lives)), VW - 8, 10, 10, P.danger, 'right');
       if (won > 0) text(g, 'Beacon lit!', VW / 2, VH / 2 - 40, 14, P.gold, 'center');

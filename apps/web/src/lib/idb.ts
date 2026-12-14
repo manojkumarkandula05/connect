@@ -10,7 +10,7 @@ export interface LocalMessage {
   fromMe: boolean;
   kind: 'text' | 'sos' | 'attachment' | 'contact' | 'call' | 'game';
   /** Game challenge: which game, the race session and its shared seed; status once answered. */
-  game?: { id: string; session: string; seed: number; status?: 'joined' | 'declined'; result?: { me: number; them: number } };
+  game?: { id: string; session: string; seed: number; host?: string; status?: 'joined' | 'declined'; result?: { me: number; them: number }; text?: string };
   /** Sender user id (group messages from others). */
   from?: string;
   /** Scheduled delivery time, while the message is still waiting on the server. */

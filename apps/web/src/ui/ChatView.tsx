@@ -619,7 +619,9 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
     const g = m.game;
     const stale = Date.now() - m.sentAt > 15 * 60_000;
     const r = g.result;
-    const status = r
+    const status = g.text
+      ? g.text
+      : r
       ? r.me > r.them ? `You won · ${r.me.toLocaleString()} – ${r.them.toLocaleString()}` : r.me < r.them ? `You lost · ${r.me.toLocaleString()} – ${r.them.toLocaleString()}` : `Tie · ${r.me.toLocaleString()}`
       : g.status === 'declined' ? (mine ? 'Declined' : 'You declined')
       : g.status === 'joined' ? (mine ? 'Accepted' : 'You joined')
@@ -634,7 +636,7 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
             </span>
             <span className="min-w-0">
               <span className="block truncate text-[14.5px] font-semibold">{gameName(g.id)}</span>
-              <span className="block text-[12.5px] muted">{mine ? 'You sent a challenge' : `${peerName ?? 'They'} challenged you`}</span>
+              <span className="block text-[12.5px] muted">{mine ? 'You sent a challenge' : `${(m.from ? memberName(m.peer, m.from) : peerName) ?? 'They'} challenged ${m.from ? 'the group' : 'you'}`}</span>
             </span>
           </div>
           {status ? (

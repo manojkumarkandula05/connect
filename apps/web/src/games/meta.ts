@@ -1,30 +1,107 @@
-/** The games in the hub. Every game is original: genres people know, with our own names, art and levels. */
-export type GameId = 'hopquest' | 'bunker' | 'stackfall' | 'rebound' | 'serpent' | 'marbles' | 'skyline' | 'glowmaze' | 'sudoku';
+import type { Key } from './core';
+
+/**
+ * The games in the hub. Every game is original: genres people know (and traditional table games),
+ * with our own names, art and levels.
+ */
+export type GameId =
+  | 'hopquest' | 'bunker' | 'rebound' | 'penfight'
+  | 'stackfall' | 'serpent' | 'marbles' | 'skyline' | 'glowmaze' | 'flapjump' | 'hoops' | 'cuppong'
+  | 'tictactoe' | 'fourrow' | 'dots' | 'ludo' | 'bingo' | 'memory' | 'npat' | 'sudoku';
+
+/** One on-screen control. */
+export type Ctl =
+  | { kind: 'dpad' } // four-way pad
+  | { kind: 'lr' } // left / right only
+  | { kind: 'stick' } // analog thumb-stick (sets the arrow keys)
+  | { kind: 'button'; key: Key; label: string; size?: 'big' | 'small'; hold?: boolean };
+
+export interface Controls {
+  /** Thumb areas: left/right of the screen in landscape; left/right halves of the pad in portrait. */
+  left: Ctl[];
+  right: Ctl[];
+  /** Swipes on the game turn into arrow presses (and a short tap into `tap`). */
+  swipe?: boolean;
+  /** What a tap on the game means. 'pointer' = the game reads the pointer itself. */
+  tap?: Key | 'pointer';
+}
 
 export interface GameMeta {
   id: GameId;
   name: string;
   tagline: string;
-  /** Kind of on-screen controls on touch screens. */
-  controls: 'dpad' | 'tap' | 'none';
-  /** Logical canvas size (canvas games). */
+  category: 'arcade' | 'table' | 'puzzle' | 'party';
+  orientation: 'portrait' | 'landscape';
+  /** canvas: drawn by a game loop; react: a component (board and party games). */
+  kind: 'canvas' | 'react';
+  /** race: everyone plays the same level at once and the best score wins. turn: one shared game, moves sent live. */
+  mode: 'race' | 'turn';
+  /** Players in a multiplayer game. */
+  players: [number, number];
+  /** Seats when playing alone (you + computer players); 1 = just you. */
+  solo: number;
+  /** Logical canvas size (canvas games). `flex` games stretch their height to the screen. */
   width: number;
   height: number;
-  /** What a quick tap on the game means (default: the A button). */
-  tap?: 'a' | 'up';
+  flex?: boolean;
+  controls?: Controls;
+  /** What each key does, for the keyboard legend and key settings (desktop). */
+  keys?: Partial<Record<Key, string>>;
+  /** Mouse support on desktop, shown in the legend. */
+  mouse?: string;
+  how: string;
 }
 
+const C = {
+  hopquest: { left: [{ kind: 'lr' }], right: [{ kind: 'button', key: 'b', label: 'RUN', size: 'small', hold: true }, { kind: 'button', key: 'a', label: 'JUMP', size: 'big' }] },
+  bunker: { left: [{ kind: 'stick' }], right: [{ kind: 'button', key: 'b', label: 'STRAFE', size: 'small', hold: true }, { kind: 'button', key: 'a', label: 'FIRE', size: 'big' }] },
+  rebound: { left: [{ kind: 'lr' }], right: [{ kind: 'button', key: 'a', label: 'BOUNCE', size: 'big' }] },
+  stackfall: { left: [{ kind: 'lr' }, { kind: 'button', key: 'down', label: '▼', size: 'small', hold: true }], right: [{ kind: 'button', key: 'c', label: 'HOLD', size: 'small' }, { kind: 'button', key: 'up', label: '⟳', size: 'big' }, { kind: 'button', key: 'a', label: 'DROP', size: 'small' }], swipe: true, tap: 'up' },
+  serpent: { left: [], right: [{ kind: 'dpad' }], swipe: true },
+  glowmaze: { left: [], right: [{ kind: 'dpad' }], swipe: true },
+  marbles: { left: [{ kind: 'lr' }], right: [{ kind: 'button', key: 'b', label: 'SWAP', size: 'small' }, { kind: 'button', key: 'a', label: 'SHOOT', size: 'big' }], tap: 'pointer' },
+  skyline: { left: [], right: [{ kind: 'button', key: 'a', label: 'DROP', size: 'big' }], tap: 'pointer' },
+  flapjump: { left: [], right: [], tap: 'pointer' },
+  hoops: { left: [], right: [], tap: 'pointer' },
+  cuppong: { left: [], right: [], tap: 'pointer' },
+} satisfies Record<string, Controls>;
+
 export const GAMES: GameMeta[] = [
-  { id: 'hopquest', name: 'Hop Quest', tagline: 'Run, jump and stomp to the beacon', controls: 'dpad', width: 256, height: 224 },
-  { id: 'bunker', name: 'Bunker 3D', tagline: 'Find the exit, beat the sentries', controls: 'dpad', width: 320, height: 200 },
-  { id: 'stackfall', name: 'Stackfall', tagline: 'Turn and drop blocks, clear lines', controls: 'dpad', width: 250, height: 340, tap: 'up' },
-  { id: 'rebound', name: 'Rebound', tagline: 'Bounce through rings, mind the spikes', controls: 'dpad', width: 288, height: 200 },
-  { id: 'serpent', name: 'Serpent', tagline: 'Eat, grow, don’t bite your tail', controls: 'dpad', width: 320, height: 320 },
-  { id: 'marbles', name: 'Marble Chain', tagline: 'Match three before the chain arrives', controls: 'tap', width: 320, height: 320 },
-  { id: 'skyline', name: 'Skyline', tagline: 'Stack the tallest tower in town', controls: 'tap', width: 240, height: 360 },
-  { id: 'glowmaze', name: 'Glowmaze', tagline: 'Clear the maze, dodge the wisps', controls: 'dpad', width: 266, height: 316 },
-  { id: 'sudoku', name: 'Sudoku', tagline: 'Classic 9 × 9 number puzzle', controls: 'none', width: 0, height: 0 },
+  // Arcade, landscape
+  { id: 'hopquest', name: 'Hop Quest', tagline: 'Run, jump and stomp to the beacon', category: 'arcade', orientation: 'landscape', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 400, height: 224, controls: C.hopquest, keys: { left: 'Left', right: 'Right', a: 'Jump', b: 'Run' }, how: 'Collect coins, stomp beetles, grab the star for a dash of invincibility and reach the beacon.' },
+  { id: 'bunker', name: 'Bunker 3D', tagline: 'Find the exit, beat the sentries', category: 'arcade', orientation: 'landscape', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 356, height: 200, controls: C.bunker, keys: { up: 'Forward', down: 'Back', left: 'Turn left', right: 'Turn right', a: 'Fire', b: 'Strafe (hold)' }, mouse: 'Click the game to aim with the mouse, click to fire', how: 'Find the glowing exit. Sentries shoot back; medkits heal you.' },
+  { id: 'rebound', name: 'Rebound', tagline: 'Bounce through rings, mind the spikes', category: 'arcade', orientation: 'landscape', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 356, height: 200, controls: C.rebound, keys: { left: 'Left', right: 'Right', a: 'Bounce' }, how: 'Roll through every ring, then reach the flag. Spikes pop you.' },
+  { id: 'penfight', name: 'Pen Duel 3D', tagline: 'Flick your pen, knock theirs off the desk', category: 'table', orientation: 'landscape', kind: 'react', mode: 'turn', players: [2, 2], solo: 2, width: 0, height: 0, mouse: 'Drag back from your pen and let go to flick', how: 'Take turns flicking your pen. Knock the other pen off the desk without falling off yourself. Best of three.' },
+  // Arcade, portrait
+  { id: 'stackfall', name: 'Stackfall', tagline: 'Turn and drop blocks, clear lines', category: 'arcade', orientation: 'portrait', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 300, height: 400, controls: C.stackfall, keys: { left: 'Left', right: 'Right', up: 'Turn', down: 'Soft drop', a: 'Hard drop', c: 'Hold' }, how: 'Clear lines, chain clears for combos. Hold keeps a piece for later.' },
+  { id: 'serpent', name: 'Serpent', tagline: 'Eat, grow, don’t bite your tail', category: 'arcade', orientation: 'portrait', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 300, height: 420, controls: C.serpent, keys: { up: 'Up', down: 'Down', left: 'Left', right: 'Right' }, how: 'Swipe or use the pad. Golden fruit is worth more; the blue one slows time.' },
+  { id: 'marbles', name: 'Marble Chain', tagline: 'Match three before the chain arrives', category: 'arcade', orientation: 'portrait', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 320, height: 460, controls: C.marbles, keys: { left: 'Aim left', right: 'Aim right', a: 'Shoot', b: 'Swap' }, mouse: 'Point to aim, click to shoot, right-click to swap', how: 'Tap where to shoot. Match three or more of a colour. Tap the shooter to swap marbles.' },
+  { id: 'skyline', name: 'Skyline', tagline: 'Stack the tallest tower in town', category: 'arcade', orientation: 'portrait', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 240, height: 400, controls: C.skyline, keys: { a: 'Drop' }, mouse: 'Click to drop', how: 'Tap to drop each floor. Perfect drops build a combo and widen the tower.' },
+  { id: 'glowmaze', name: 'Glowmaze', tagline: 'Clear the maze, dodge the wisps', category: 'arcade', orientation: 'portrait', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 266, height: 340, controls: C.glowmaze, keys: { up: 'Up', down: 'Down', left: 'Left', right: 'Right' }, how: 'Eat every dot. Big orbs turn the wisps blue so you can catch them. Bonus fruit appears twice a level.' },
+  { id: 'flapjump', name: 'Flap Jump', tagline: 'Tap to flap through the gaps', category: 'arcade', orientation: 'portrait', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 300, height: 520, flex: true, controls: C.flapjump, keys: { a: 'Flap' }, mouse: 'Click to flap', how: 'Tap to flap. Fly through the gaps between the chimneys; collect sparks for a bonus.' },
+  { id: 'hoops', name: 'Hoop Shot', tagline: 'Flick the ball, sink the shot', category: 'arcade', orientation: 'portrait', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 320, height: 540, flex: true, controls: C.hoops, mouse: 'Drag up and let go to shoot', how: 'Swipe up to shoot. Swishes score more and streaks set the ball on fire. 60 seconds.' },
+  { id: 'cuppong', name: 'Cup Pong', tagline: 'Bounce the ball into every cup', category: 'arcade', orientation: 'portrait', kind: 'canvas', mode: 'race', players: [2, 8], solo: 1, width: 320, height: 540, flex: true, controls: C.cuppong, mouse: 'Drag up and let go to throw', how: 'Swipe up to throw. Sink all ten cups in as few balls as you can.' },
+  // Table games
+  { id: 'tictactoe', name: 'Tic Tac Toe', tagline: 'Three in a row, best of five', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 2], solo: 2, width: 0, height: 0, how: 'Get three in a row. First to three rounds wins.' },
+  { id: 'fourrow', name: 'Four Up', tagline: 'Drop discs, connect four', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 2], solo: 2, width: 0, height: 0, how: 'Drop discs into the columns. Four in a row in any direction wins.' },
+  { id: 'dots', name: 'Dots & Boxes', tagline: 'Close a box, take another turn', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 2, width: 0, height: 0, how: 'Draw a line between two dots. Close a box to own it and go again. Most boxes wins.' },
+  { id: 'ludo', name: 'Ludo', tagline: 'Race your four tokens home', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 4, width: 0, height: 0, how: 'Roll a six to leave the yard. Land on a rival to send them home. Stars are safe. First to bring all four home wins.' },
+  { id: 'bingo', name: 'Bingo', tagline: 'Call numbers, strike five lines', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 6], solo: 3, width: 0, height: 0, how: 'Take turns calling a number from your card. Every card strikes it. First to five full lines shouts BINGO.' },
+  { id: 'memory', name: 'Memory Match', tagline: 'Flip two, find the pairs', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 2, width: 0, height: 0, how: 'Flip two cards. A pair is yours and you go again. Most pairs wins.' },
+  { id: 'npat', name: 'Name Place Animal Thing', tagline: 'One letter, four answers, beat the clock', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 8], solo: 1, width: 0, height: 0, how: 'Write a name, place, animal and thing starting with the letter. Unique answers score 10, shared ones 5. Five rounds.' },
+  { id: 'sudoku', name: 'Sudoku', tagline: 'Classic 9 × 9 number puzzle', category: 'puzzle', orientation: 'portrait', kind: 'react', mode: 'race', players: [2, 8], solo: 1, width: 0, height: 0, how: 'Fill every row, column and box with 1–9. Same puzzle for everyone in a race.' },
 ];
 
 export const gameMeta = (id: string) => GAMES.find((g) => g.id === id);
 export const gameName = (id: string) => gameMeta(id)?.name ?? 'a game';
+
+/** Default desktop keys (KeyboardEvent.code → action). Players can change them per game. */
+export const DEFAULT_KEYS: Record<string, Key> = {
+  ArrowLeft: 'left', KeyA: 'left',
+  ArrowRight: 'right', KeyD: 'right',
+  ArrowUp: 'up', KeyW: 'up',
+  ArrowDown: 'down', KeyS: 'down',
+  Space: 'a', Enter: 'a', KeyJ: 'a',
+  KeyX: 'b', ShiftLeft: 'b', ShiftRight: 'b', KeyK: 'b',
+  KeyC: 'c', KeyL: 'c',
+};

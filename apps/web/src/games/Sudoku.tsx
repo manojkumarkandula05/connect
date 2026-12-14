@@ -6,7 +6,7 @@ import { useGames } from '../lib/gameplay';
 import { BASE, generate, peers, type Level } from './sudokuGen';
 
 export default function Sudoku({ seed, running, onScore, onOver }: { seed: number; running: boolean; onScore: (n: number) => void; onOver: (n: number) => void }) {
-  const racing = useGames((s) => !!s.open?.race);
+  const racing = useGames((s) => !!s.open?.s);
   const [level, setLevel] = useState<Level | null>(racing ? 'medium' : null);
   if (!level)
     return (
