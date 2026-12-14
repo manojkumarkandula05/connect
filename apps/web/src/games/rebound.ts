@@ -19,6 +19,7 @@ export const create: CreateGame = (seed, theme) => {
   const ball = { x: 40, y: 100, w: 14, h: 14, vx: 0, vy: 0 };
   let lives = 3;
   let coyote = 0;
+  let jumpBuffer = 0; // a jump pressed just before landing still counts
   let squash = 0;
   let hurt = 0;
   let cam = 0;
@@ -36,37 +37,37 @@ export const create: CreateGame = (seed, theme) => {
     };
     let x = 0;
     for (; x < 10; x++) fill(x, h);
-    let lastGap = false;
+    // Every hazard (gap, spikes, step, spring) is followed by at least 3 tiles of flat ground,
+    // so the ball always has room to land and line up the next jump.
+    const runout = () => {
+      for (let i = 0; i < 3; i++) fill(x++, h);
+    };
     while (x < cols - 12) {
       const kind = R.int(0, 9);
-      if (kind <= 1 && !lastGap) {
+      if (kind <= 1) {
         const len = R.int(2, Math.min(4, 2 + Math.floor(level / 2)));
-        if (R.chance(0.5)) {
-          for (let i = 0; i < len + 2; i++) if (x - 1 + i < cols) tiles[h - 3]![x - 1 + i] = 1; // a ledge over the gap
-        } else rings.push({ x: (x + len / 2) * T, y: (h - 3) * T, taken: false });
+        rings.push({ x: (x + len / 2) * T, y: (h - 3) * T, taken: false }); // a ring to collect mid-jump
         x += len;
-        lastGap = true;
-        continue;
-      }
-      lastGap = false;
-      if (kind <= 3) {
+        runout();
+      } else if (kind <= 3) {
         h = clamp(h + R.pick([-2, -1, 1, 2]), 5, 10);
-        const len = R.int(3, 6);
+        runout();
+        const len = R.int(0, 3);
         for (let i = 0; i < len; i++) fill(x++, h);
       } else if (kind <= 5) {
-        const len = R.int(4, 7);
-        for (let i = 0; i < len; i++) {
+        const spikes = 1 + R.int(0, Math.min(2, level)); // up to 3 tiles: one jump clears them
+        for (let i = 0; i < spikes; i++) {
           fill(x, h);
-          if (i >= 1 && i <= 1 + R.int(0, Math.min(2, level)) && i < len - 1) tiles[h - 1]![x] = 2;
-          x++;
+          tiles[h - 1]![x++] = 2;
         }
+        runout();
       } else if (kind === 6) {
         fill(x, h);
         tiles[h - 1]![x] = 3;
         x++;
         const wall = Math.max(3, h - 4);
-        for (let i = 0; i < 3; i++) fill(x++, wall);
-        rings.push({ x: (x - 1.5) * T, y: (wall - 3) * T, taken: false });
+        for (let i = 0; i < 6; i++) fill(x++, wall); // wide enough to land a spring jump on
+        rings.push({ x: (x - 3) * T, y: (wall - 3) * T, taken: false });
         h = wall;
       } else {
         const len = R.int(4, 7);
@@ -105,6 +106,8 @@ export const create: CreateGame = (seed, theme) => {
     height: VH,
     score: 0,
     over: false,
+    progress: 0,
+    level: 1,
     update(dt: number, input: Input) {
       if (won > 0) {
         if ((won -= dt) <= 0) {
@@ -121,7 +124,10 @@ export const create: CreateGame = (seed, theme) => {
       ball.vx = clamp(ball.vx, -135, 135);
       if (!dir && grounded) ball.vx *= Math.max(0, 1 - 6 * dt);
       ball.vy = Math.min(520, ball.vy + 720 * dt);
-      if ((input.pressed.has('up') || input.pressed.has('a')) && coyote > 0) {
+      if (input.pressed.has('up') || input.pressed.has('a')) jumpBuffer = 0.15;
+      else jumpBuffer = Math.max(0, jumpBuffer - dt);
+      if (jumpBuffer > 0 && coyote > 0) {
+        jumpBuffer = 0;
         ball.vy = -290;
         coyote = 0;
       }
@@ -132,7 +138,7 @@ export const create: CreateGame = (seed, theme) => {
         if (r.landedOn && tiles[r.landedOn.ty]![r.landedOn.tx] === 3) {
           ball.vy = -440;
           squash = 1;
-        } else if (fallSpeed > 190) {
+        } else if (fallSpeed > 330) {
           ball.vy = -fallSpeed * 0.32;
           squash = 1;
         } else ball.vy = 0;
@@ -159,6 +165,8 @@ export const create: CreateGame = (seed, theme) => {
         won = 1.5;
       }
       cam = clamp(ball.x - VW * 0.38, 0, cols * T - VW);
+      game.progress = ball.x / exitX;
+      game.level = level;
     },
     draw(g: CanvasRenderingContext2D, t: number) {
       const sky = g.createLinearGradient(0, 0, 0, VH);

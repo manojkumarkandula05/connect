@@ -2,12 +2,12 @@ import { rng, roundRect, text, type CreateGame, type Input, type Rng } from './c
 import { palette } from './palette';
 
 /** Glowmaze: clear every dot while four wisps hunt you. Sparks turn the tables. Each level is a new maze. */
-const COLS = 19;
-const ROWS = 21;
+export const COLS = 19;
+export const ROWS = 21;
 const C = 14;
 const TOP = 22;
 
-function makeMaze(R: Rng) {
+export function makeMaze(R: Rng) {
   // 1 = wall. Cells at odd coordinates; carve the left half with a random walk, mirror it, then add loops.
   const m = Array.from({ length: ROWS }, () => Array(COLS).fill(1));
   const seen = new Set<string>();
@@ -45,10 +45,20 @@ function makeMaze(R: Rng) {
         }
       }
     }
-  // An open room in the middle for the wisps.
-  for (let y = 9; y <= 11; y++) for (let x = 7; x <= 11; x++) m[y]![x] = 0;
+  // The wisps' house in the middle: walled in (rows 8/12, columns 6/12) with a door on top that only wisps
+  // use, and a corridor all the way round it so every part of the maze stays connected.
+  for (let y = 7; y <= 13; y++)
+    for (let x = 5; x <= 13; x++) {
+      const ring = y === 7 || y === 13 || x === 5 || x === 13;
+      const wall = y === 8 || y === 12 || x === 6 || x === 12;
+      m[y]![x] = ring ? 0 : wall ? 1 : 0;
+    }
+  m[DOOR.y]![DOOR.x] = 0;
   return m;
 }
+export const DOOR = { x: 9, y: 8 };
+/** The house and its door: wisps only. */
+export const inHouse = (x: number, y: number) => y >= 8 && y <= 12 && x >= 6 && x <= 12;
 
 export const create: CreateGame = (seed, theme) => {
   const P = palette(theme);
@@ -84,7 +94,7 @@ export const create: CreateGame = (seed, theme) => {
     dots = new Set();
     sparks = new Set();
     for (let y = 0; y < ROWS; y++)
-      for (let x = 0; x < COLS; x++) if (maze[y]![x] === 0 && !(y >= 9 && y <= 11 && x >= 7 && x <= 11)) dots.add(`${x},${y}`);
+      for (let x = 0; x < COLS; x++) if (maze[y]![x] === 0 && !inHouse(x, y)) dots.add(`${x},${y}`);
     for (const [x, y] of [[1, 1], [COLS - 2, 1], [1, ROWS - 2], [COLS - 2, ROWS - 2]] as const) {
       dots.delete(`${x},${y}`);
       sparks.add(`${x},${y}`);
@@ -93,14 +103,15 @@ export const create: CreateGame = (seed, theme) => {
   };
   build();
 
-  const step = (m: Mover, speed: number, dt: number, choose: (m: Mover) => void) => {
+  const heroOpen = (x: number, y: number) => open(x, y) && !inHouse(x, y);
+  const step = (m: Mover, speed: number, dt: number, choose: (m: Mover) => void, can = open) => {
     m.t += speed * dt;
     while (m.t >= 1) {
       m.t -= 1;
       m.px = m.x;
       m.py = m.y;
       choose(m);
-      if (open(m.x + m.dx, m.y + m.dy)) {
+      if (can(m.x + m.dx, m.y + m.dy)) {
         m.x += m.dx;
         m.y += m.dy;
       } else {
@@ -125,8 +136,8 @@ export const create: CreateGame = (seed, theme) => {
       fright = Math.max(0, fright - dt);
       const speed = 6.5 + level * 0.3;
       step(hero, speed, dt, (m) => {
-        if (open(m.x + want.dx, m.y + want.dy)) [m.dx, m.dy] = [want.dx, want.dy];
-      });
+        if (heroOpen(m.x + want.dx, m.y + want.dy)) [m.dx, m.dy] = [want.dx, want.dy];
+      }, heroOpen);
       // Instant turn-around, no need to wait for the next crossing.
       if (want.dx === -hero.dx && want.dy === -hero.dy && (want.dx || want.dy)) {
         [hero.x, hero.px] = [hero.px, hero.x];
@@ -155,14 +166,16 @@ export const create: CreateGame = (seed, theme) => {
         }
         const ws = w.scared ? 3.8 : 5.2 + level * 0.35;
         step(w, ws, dt, (m) => {
-          const target =
-            w.kind === 0 ? hero
+          const home = inHouse(m.x, m.y);
+          const target = home
+            ? { x: DOOR.x, y: DOOR.y - 1 } // leave the house through the door first
+            : w.kind === 0 ? hero
             : w.kind === 1 ? { x: hero.x + want.dx * 4, y: hero.y + want.dy * 4 }
             : w.kind === 2 ? (Math.abs(w.x - hero.x) + Math.abs(w.y - hero.y) > 8 ? hero : { x: 0, y: ROWS })
             : { x: R.int(0, COLS), y: R.int(0, ROWS) };
-          const opts = ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).filter(([dx, dy]) => open(m.x + dx, m.y + dy) && !(dx === -m.dx && dy === -m.dy && (m.dx || m.dy)));
+          const opts = ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).filter(([dx, dy]) => open(m.x + dx, m.y + dy) && (home || !inHouse(m.x + dx, m.y + dy)) && !(dx === -m.dx && dy === -m.dy && (m.dx || m.dy)));
           const all: (readonly [number, number])[] = opts.length ? opts : [[-m.dx, -m.dy]];
-          const pick = w.scared ? R.pick(all) : all.reduce((b, o) => (Math.hypot(m.x + o[0] - target.x, m.y + o[1] - target.y) < Math.hypot(m.x + b[0] - target.x, m.y + b[1] - target.y) ? o : b));
+          const pick = w.scared && !home ? R.pick(all) : all.reduce((b, o) => (Math.hypot(m.x + o[0] - target.x, m.y + o[1] - target.y) < Math.hypot(m.x + b[0] - target.x, m.y + b[1] - target.y) ? o : b));
           [m.dx, m.dy] = pick;
         });
         const a = pos(hero);
@@ -205,6 +218,9 @@ export const create: CreateGame = (seed, theme) => {
             g.fill();
             g.stroke();
           }
+      // The wisps' door.
+      g.fillStyle = P.pink;
+      g.fillRect(DOOR.x * C + 1, DOOR.y * C + C / 2 - 1, C - 2, 2);
       g.fillStyle = P.ink;
       for (const d of dots) {
         const [x, y] = d.split(',').map(Number);

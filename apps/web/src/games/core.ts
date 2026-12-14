@@ -18,6 +18,9 @@ export interface Game {
   over: boolean;
   /** Short line shown over the game (level, lives…). */
   hud?: string;
+  /** How far through the current level, 0–1 (side-scrollers), and which level. Used by automated checks. */
+  progress?: number;
+  level?: number;
   update(dt: number, input: Input): void;
   draw(g: CanvasRenderingContext2D, t: number): void;
 }

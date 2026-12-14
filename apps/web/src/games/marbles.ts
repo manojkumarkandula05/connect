@@ -44,6 +44,8 @@ export const create: CreateGame = (seed, theme) => {
   };
 
   let chain: number[] = [];
+  /** Where each marble is drawn: eases toward its place in the chain, so gaps close by rolling instead of jumping. */
+  let pos: number[] = [];
   let tail = 0;
   let speed = 0;
   let current = 0;
@@ -64,6 +66,7 @@ export const create: CreateGame = (seed, theme) => {
       chain.push(prev !== undefined && R.chance(0.35) ? prev : R.int(0, colors - 1));
     }
     tail = -n * D;
+    pos = chain.map((_, i) => tail + i * D);
     speed = 0;
     current = pickColor();
     nextC = pickColor();
@@ -81,6 +84,7 @@ export const create: CreateGame = (seed, theme) => {
     if (n < 3) return;
     const p = at(tail + idx * D);
     chain.splice(a, n);
+    pos.splice(a, n);
     const pts = n * 10 * combo;
     game.score += pts;
     popups.push({ x: p.x, y: p.y, text: combo > 1 ? `+${pts} ×${combo}` : `+${pts}`, t: 0.8 });
@@ -110,6 +114,8 @@ export const create: CreateGame = (seed, theme) => {
       const target = head < 140 ? 160 : 11 + level * 2.5;
       speed += (target - speed) * Math.min(1, dt * 2);
       tail += speed * dt;
+      const ease = Math.min(1, dt * 10);
+      for (let i = 0; i < chain.length; i++) pos[i] = (pos[i] ?? tail + i * D) + (tail + i * D - pos[i]!) * ease;
       if (head >= LEN) {
         game.over = true;
         return;
@@ -131,7 +137,7 @@ export const create: CreateGame = (seed, theme) => {
         if (shot.x < -10 || shot.y < -10 || shot.x > W + 10 || shot.y > H + 10) shot = null;
         else
           for (let i = 0; i < chain.length; i++) {
-            const s = tail + i * D;
+            const s = pos[i]!;
             if (s < 0) continue;
             const p = at(s);
             if (Math.hypot(p.x - shot.x, p.y - shot.y) < RAD * 2) {
@@ -139,6 +145,7 @@ export const create: CreateGame = (seed, theme) => {
               const after = Math.hypot(ahead.x - shot.x, ahead.y - shot.y) < Math.hypot(at(s - D / 2).x - shot.x, at(s - D / 2).y - shot.y);
               const idx = after ? i + 1 : i;
               chain.splice(idx, 0, shot.c);
+              pos.splice(idx, 0, after ? s + D / 2 : s - D / 2);
               shot = null;
               removeRuns(idx, 1);
               if (!present().includes(current)) current = pickColor();
@@ -182,7 +189,7 @@ export const create: CreateGame = (seed, theme) => {
         g.globalAlpha = 1;
       };
       chain.forEach((c, i) => {
-        const s = tail + i * D;
+        const s = pos[i]!;
         if (s < 0) return;
         const p = at(s);
         marble(p.x, p.y, c);

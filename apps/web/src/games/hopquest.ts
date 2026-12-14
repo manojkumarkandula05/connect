@@ -21,6 +21,7 @@ export const create: CreateGame = (seed, theme) => {
   let lives = 3;
   let time = 300;
   let ground = false;
+  let jumpBuffer = 0; // a jump pressed just before landing still counts
   let jumpHold = 0;
   let hurt = 0;
   let cam = 0;
@@ -43,9 +44,8 @@ export const create: CreateGame = (seed, theme) => {
     while (x < cols - 16) {
       const kind = R.int(0, 9);
       if (kind <= 1) {
-        x += R.int(2, 3 + Math.min(1, level - 1)); // gap
-        fill(x, h);
-        x++;
+        x += R.int(2, 3); // gap: always clearable at walking speed
+        for (let i = 0; i < 3; i++) fill(x++, h); // and a landing wide enough to stop on
       } else if (kind <= 3) {
         h = clamp(h + R.pick([-2, -1, 1, 2]), 8, 12);
         for (let i = 0; i < R.int(4, 7); i++) fill(x++, h);
@@ -109,6 +109,8 @@ export const create: CreateGame = (seed, theme) => {
     height: VH,
     score: 0,
     over: false,
+    progress: 0,
+    level: 1,
     update(dt: number, input: Input) {
       if (won > 0) {
         if ((won -= dt) <= 0) {
@@ -132,7 +134,10 @@ export const create: CreateGame = (seed, theme) => {
       } else if (ground) hero.vx *= Math.max(0, 1 - 10 * dt);
       hero.vx = clamp(hero.vx, -max, max);
       const jump = input.held.has('up') || input.held.has('a');
-      if ((input.pressed.has('up') || input.pressed.has('a')) && ground) {
+      if (input.pressed.has('up') || input.pressed.has('a')) jumpBuffer = 0.12;
+      else jumpBuffer = Math.max(0, jumpBuffer - dt);
+      if (jumpBuffer > 0 && ground) {
+        jumpBuffer = 0;
         hero.vy = -250;
         jumpHold = 0.22;
       }
@@ -181,11 +186,12 @@ export const create: CreateGame = (seed, theme) => {
         }
         if (b.y > ROWS * T + 30) b.dead = -1;
         if (overlap(hero, b)) {
-          if (hero.vy > 30 && hero.y + hero.h - b.y < 8) {
+          // Landing on top squashes it; only a solid touch from the side hurts (the hurt box is a little smaller than the art).
+          if (hero.vy > 0 && hero.y + hero.h - b.y < 10) {
             b.dead = 0.4;
             hero.vy = -200;
             game.score += 150;
-          } else if (!hurt) return die();
+          } else if (!hurt && overlap({ x: hero.x + 2, y: hero.y + 2, w: hero.w - 4, h: hero.h - 3 }, { x: b.x + 2, y: b.y + 3, w: b.w - 4, h: b.h - 3 })) return die();
         }
       }
       beetles = beetles.filter((b) => b.dead >= 0);
@@ -196,6 +202,8 @@ export const create: CreateGame = (seed, theme) => {
         won = 2;
       }
       cam = clamp(hero.x - VW * 0.4, 0, cols * T - VW);
+      game.progress = hero.x / beacon;
+      game.level = level;
     },
     draw(g: CanvasRenderingContext2D, t: number) {
       g.fillStyle = theme.dark ? '#172433' : '#bfe3f7';

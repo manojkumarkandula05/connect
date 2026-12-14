@@ -27,9 +27,11 @@ export const create: CreateGame = (seed, theme) => {
 
   const topY = () => GROUND - tower.length * BH;
   const swing = () => {
-    const amp = Math.min(95, 55 + tower.length * 2.2);
+    const amp = Math.min(80, 50 + tower.length * 1.8);
     const speed = 1.6 + Math.min(1.6, tower.length * 0.05);
-    return { x: W / 2 + Math.sin(swingT * speed) * amp, vx: Math.cos(swingT * speed) * amp * speed };
+    // Swing over the tower's top floor (kept on screen), so every floor can be landed however the tower leans.
+    const centre = Math.max(W / 2 - 30, Math.min(W / 2 + 30, tower[tower.length - 1]!.x));
+    return { x: centre + Math.sin(swingT * speed) * amp, vx: Math.cos(swingT * speed) * amp * speed };
   };
   const pivotY = () => topY() - 150;
 
