@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { rng } from './core';
+import { answersFor, isReal } from './npatWords';
 import type { BoardProps } from './net';
 import { SEAT_COLORS } from './net';
-import { Players, ResultPanel, useResult } from './TableKit';
+import { Players, ResultPanel, SeatPicker, useResult } from './TableKit';
 
 /**
  * Name Place Animal Thing. Five rounds; each round every player sends one move: their four answers.
@@ -17,10 +18,22 @@ type Answers = string[];
 
 const letterFor = (seed: number, round: number) => LETTERS[rng((seed ^ Math.imul(round + 7, 0x27d4eb2d)) >>> 0).int(0, LETTERS.length - 1)]!;
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
-const valid = (s: string, letter: string) => {
+const rightLetter = (s: string, letter: string) => {
   const n = norm(s);
   return n.length >= 2 && n[0] === letter.toLowerCase() && /^[\p{L}][\p{L} '.-]*$/u.test(n);
 };
+/** Scores only if it starts with the letter and is a real name / place / animal / thing. */
+const valid = (s: string, letter: string, cat: number) => rightLetter(s, letter) && isReal(cat, s);
+
+/** A computer player's answers: real words, now and then a blank (people run out of time too). */
+function botAnswers(letter: string) {
+  return CATS.map((_, c) => {
+    const pool = answersFor(c, letter);
+    if (!pool.length || Math.random() < 0.18) return '';
+    const w = pool[Math.floor(Math.random() * pool.length)]!;
+    return c === 0 || c === 1 ? w : w.charAt(0).toUpperCase() + w.slice(1);
+  });
+}
 
 function replay(seed: number, logs: Answers[][], left: boolean[]) {
   const n = logs.length;
@@ -36,11 +49,11 @@ function replay(seed: number, logs: Answers[][], left: boolean[]) {
       const counts = new Map<string, number>();
       for (let s = 0; s < n; s++) {
         const a = logs[s]![r]?.[c] ?? '';
-        if (valid(a, letter)) counts.set(norm(a), (counts.get(norm(a)) ?? 0) + 1);
+        if (valid(a, letter, c)) counts.set(norm(a), (counts.get(norm(a)) ?? 0) + 1);
       }
       for (let s = 0; s < n; s++) {
         const a = logs[s]![r]?.[c] ?? '';
-        if (!valid(a, letter)) continue;
+        if (!valid(a, letter, c)) continue;
         pr[s]![c] = n === 1 || counts.get(norm(a)) === 1 ? 10 : 5;
         totals[s]! += pr[s]![c]!;
       }
@@ -112,6 +125,32 @@ export default function Npat({ net, onScore }: BoardProps) {
     if (live && left === 0) submit();
   }, [live, left]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Changing the number of players before the first answer restarts the round.
+  const seatCount = net.seats.length;
+  const firstSeats = useRef(seatCount);
+  useEffect(() => {
+    if (firstSeats.current === seatCount) return;
+    firstSeats.current = seatCount;
+    started.current = { round: st.round, at: Date.now() + 1100, stopAt: Infinity };
+    setVals(['', '', '', '']);
+  }, [seatCount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Computer players write their answers like people: most take a while, and they hurry once someone stops the clock.
+  const subKey = st.submitted.join();
+  useEffect(() => {
+    if (!net.drivesBots || st.done || review !== null) return;
+    const anyDone = st.submitted.some(Boolean);
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    net.seats.forEach((seat, i) => {
+      if (!seat.bot || seat.left || st.submitted[i]) return;
+      const startIn = Math.max(0, started.current.at - Date.now());
+      const wait = anyDone ? 2500 + Math.random() * 6000 : startIn + (24 + Math.random() * 30) * 1000;
+      const round = st.round;
+      timers.push(setTimeout(() => round === st.round && net.bot(i, botAnswers(letterFor(net.seed, round))), wait));
+    });
+    return () => timers.forEach(clearTimeout);
+  }, [net.drivesBots, st.round, st.done, review, subKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const text = st.winners.length === 1 ? (st.winners[0] === net.me ? `You won · ${st.totals[net.me]} pts` : `${net.seats[st.winners[0]!]!.name} won · ${st.totals[st.winners[0]!]} pts`) : 'It’s a tie';
   useResult(net, 'npat', st.done, net.seats.length === 1 ? [0] : st.winners, text);
   const letterRound = review !== null ? review : st.round;
@@ -120,6 +159,7 @@ export default function Npat({ net, onScore }: BoardProps) {
   return (
     <div className="absolute inset-0 flex flex-col items-center overflow-y-auto">
       {net.seats.length > 1 && <Players net={net} scores={st.totals} />}
+      {net.solo && <SeatPicker net={net} max={6} min={1} />}
       <div className="flex w-full max-w-md flex-1 flex-col items-center gap-4 px-5 pb-6 pt-2">
         <div className="flex w-full items-center justify-between text-[13px] font-semibold muted">
           <span>Round {Math.min(letterRound + 1, ROUNDS)} of {ROUNDS}</span>
@@ -133,7 +173,8 @@ export default function Npat({ net, onScore }: BoardProps) {
             <LetterWheel letter={letter} k={st.round} />
             <div className="w-full space-y-2.5">
               {CATS.map((cat, c) => {
-                const ok = valid(vals[c]!, letter);
+                const letterOk = rightLetter(vals[c]!, letter);
+                const ok = letterOk && isReal(c, vals[c]!);
                 return (
                   <label key={cat} className="flex items-center gap-3 rounded-[18px] bg-black/[0.04] px-4 py-2.5 dark:bg-white/[0.06]" style={{ animation: `rise 420ms var(--ease-spring) ${c * 60}ms both` }}>
                     <span className="w-14 shrink-0 text-[13px] font-semibold muted">{cat}</span>
@@ -148,11 +189,26 @@ export default function Npat({ net, onScore }: BoardProps) {
                       autoComplete="off"
                       className="min-w-0 flex-1 bg-transparent text-[16px] font-medium outline-none placeholder:text-black/25 dark:placeholder:text-white/25"
                     />
-                    {vals[c] && <span className={`text-[14px] ${ok ? 'text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent' : 'text-red-500'}`}>{ok ? '✓' : '✕'}</span>}
+                    {vals[c] && (
+                      <span
+                        title={ok ? 'Real answer' : letterOk ? `Not a ${cat.toLowerCase()} we know` : `Must start with ${letter}`}
+                        className={`text-[14px] font-bold ${ok ? 'text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent' : letterOk ? 'text-amber-500' : 'text-red-500'}`}
+                      >
+                        {ok ? '✓' : letterOk ? '?' : '✕'}
+                      </span>
+                    )}
                   </label>
                 );
               })}
             </div>
+            {live && (() => {
+              const odd = CATS.map((cat, c) => (rightLetter(vals[c]!, letter) && !isReal(c, vals[c]!) ? `“${vals[c]!.trim()}” isn’t a ${cat.toLowerCase()} we know` : '')).filter(Boolean);
+              return (
+                <div className={`-mt-1 w-full text-center text-[12.5px] ${odd.length ? 'text-amber-600 dark:text-amber-400' : 'muted'}`}>
+                  {odd.length ? `${odd[0]}, so it won’t score` : 'Only real names, places, animals and things score'}
+                </div>
+              );
+            })()}
             {iSent ? (
               <div className="animate-pop text-center text-[14px] muted">
                 Sent! Waiting for {net.seats.filter((s, i) => !st.submitted[i] && !s.left).map((s) => s.name).join(', ') || 'the next round'}…

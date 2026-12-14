@@ -119,7 +119,7 @@ export default function Bingo({ net }: BoardProps) {
                 {num}
                 {struck && !line && (
                   <svg viewBox="0 0 100 100" className="absolute inset-[18%]">
-                    <circle cx="50" cy="50" r="42" fill="none" stroke={SEAT_COLORS[st.by[st.called.indexOf(num)]!]} strokeWidth="7" pathLength={100} strokeDasharray={100} strokeDashoffset={100} style={{ animation: 'draw 360ms ease-out forwards' }} />
+                    <circle cx="50" cy="50" r="42" fill="none" stroke={SEAT_COLORS[st.by[st.called.indexOf(num)]!]} strokeWidth="7" pathLength={100} strokeDasharray={100} style={{ animation: 'draw-from 360ms ease-out both' }} />
                   </svg>
                 )}
               </button>

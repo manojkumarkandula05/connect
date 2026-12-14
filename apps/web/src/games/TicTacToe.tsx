@@ -78,19 +78,34 @@ function bestMove(b: Cell[], me: number): number {
   return pick;
 }
 
-function Mark({ seat, big }: { seat: number; big?: boolean }) {
+function Mark({ seat }: { seat: number }) {
   const c = SEAT_COLORS[seat];
-  const st = { stroke: c, strokeWidth: big ? 9 : 11, strokeLinecap: 'round' as const, fill: 'none', strokeDasharray: 100, strokeDashoffset: 100 };
+  // Visible by default; the animation only draws the stroke in (so a phone that skips it still shows the mark).
+  const st = { stroke: c, strokeWidth: 11, strokeLinecap: 'round' as const, fill: 'none', strokeDasharray: 100 };
   return (
     <svg viewBox="0 0 100 100" className="h-[68%] w-[68%] drop-shadow-[0_4px_10px_rgba(0,0,0,0.15)]">
       {seat === 0 ? (
         <>
-          <path pathLength={100} d="M22 22 L78 78" style={{ ...st, animation: 'draw 220ms ease-out forwards' }} />
-          <path pathLength={100} d="M78 22 L22 78" style={{ ...st, animation: 'draw 220ms ease-out 140ms forwards' }} />
+          <path pathLength={100} d="M22 22 L78 78" style={{ ...st, animation: 'draw-from 220ms ease-out both' }} />
+          <path pathLength={100} d="M78 22 L22 78" style={{ ...st, animation: 'draw-from 220ms ease-out 140ms both' }} />
         </>
       ) : (
-        <circle pathLength={100} cx="50" cy="50" r="30" style={{ ...st, animation: 'draw 380ms ease-out forwards', transform: 'rotate(-90deg)', transformOrigin: '50% 50%' }} />
+        <path pathLength={100} d="M50 20 A30 30 0 1 1 49.99 20" style={{ ...st, animation: 'draw-from 380ms ease-out both' }} />
       )}
+    </svg>
+  );
+}
+
+/** The strike through a winning line, in board units (0–3). */
+function Strike({ line, seat }: { line: number[]; seat: number }) {
+  const at = (i: number) => [(i % 3) + 0.5, Math.floor(i / 3) + 0.5] as const;
+  const [x1, y1] = at(line[0]!);
+  const [x2, y2] = at(line[2]!);
+  const dx = (x2 - x1) * 0.18;
+  const dy = (y2 - y1) * 0.18;
+  return (
+    <svg viewBox="0 0 3 3" className="pointer-events-none absolute inset-0 h-full w-full">
+      <line x1={x1 - dx} y1={y1 - dy} x2={x2 + dx} y2={y2 + dy} stroke={SEAT_COLORS[seat]} strokeWidth={0.09} strokeLinecap="round" pathLength={100} strokeDasharray={100} style={{ animation: 'draw-from 360ms ease-out 120ms both', filter: 'drop-shadow(0 0 0.06px rgba(0,0,0,0.4))' }} />
     </svg>
   );
 }
@@ -106,7 +121,7 @@ export default function TicTacToe({ net }: BoardProps) {
     const t = setTimeout(() => setShowLast(false), 1500);
     return () => clearTimeout(t);
   }, [st.rounds]);
-  const view = showLast && st.last ? st.last : { board: st.board, line: null as number[] | null, winner: -1 };
+  const view = (showLast || st.done) && st.last ? st.last : { board: st.board, line: null as number[] | null, winner: -1 };
   const myTurn = !st.done && !showLast && st.turn === net.me;
   useBot(net, st.turn, st.done || showLast, () => bestMove(st.board, st.turn), 600, showLast);
   useResult(net, 'tictactoe', st.done, st.winners, resultText(net, st.winners));
@@ -126,11 +141,11 @@ export default function TicTacToe({ net }: BoardProps) {
               const hot = view.line?.includes(i);
               return (
                 <button
-                  key={`${st.rounds}-${showLast}-${i}`}
+                  key={`${showLast ? st.rounds - 1 : st.rounds}-${i}`}
                   disabled={!myTurn || c !== -1}
                   onClick={() => net.play(i)}
-                  className={`grid place-items-center rounded-[22px] transition-all duration-300 ${hot ? 'scale-[1.04] bg-accent/25' : 'bg-black/[0.045] dark:bg-white/[0.06]'} ${myTurn && c === -1 ? 'hover:bg-black/[0.08] active:scale-95 dark:hover:bg-white/[0.1]' : ''}`}
-                  style={{ animation: `pop 320ms var(--ease-spring) ${i * 25}ms both` }}
+                  className={`grid place-items-center rounded-[22px] transition-all duration-300 ${hot ? 'scale-[1.04] bg-accent/25' : view.line ? 'bg-black/[0.03] opacity-60 dark:bg-white/[0.04]' : 'bg-black/[0.045] dark:bg-white/[0.06]'} ${myTurn && c === -1 ? 'hover:bg-black/[0.08] active:scale-95 dark:hover:bg-white/[0.1]' : ''}`}
+                  style={{ animation: `pop 320ms var(--ease-spring) ${i * 25}ms backwards` }}
                   aria-label={`Cell ${i + 1}`}
                 >
                   {c !== -1 && <Mark seat={c} />}
@@ -138,6 +153,7 @@ export default function TicTacToe({ net }: BoardProps) {
               );
             })}
           </div>
+          {view.line && <Strike line={view.line} seat={view.winner} />}
         </div>
       </div>
       <div className="pb-4 text-[12.5px] muted">First to {TARGET} · {st.draws ? `${st.draws} draw${st.draws > 1 ? 's' : ''}` : 'Rounds alternate who starts'}</div>

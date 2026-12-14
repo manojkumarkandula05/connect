@@ -51,6 +51,8 @@ export interface GameMeta {
   mouse?: string;
   how: string;
   /** Races: a typical good score and how long a game usually lasts (seconds), for computer racers. */
+  /** Computer players can fill seats even though playing alone starts with one seat (Name Place Animal Thing). */
+  bots?: boolean;
   typical?: number;
   typicalTime?: [number, number];
 }
@@ -91,7 +93,7 @@ export const GAMES: GameMeta[] = [
   { id: 'ludo', name: 'Ludo', tagline: 'Race your four tokens home', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 4, width: 0, height: 0, how: 'Roll a six to leave the yard. Land on a rival to send them home. Stars are safe. First to bring all four home wins.' },
   { id: 'bingo', name: 'Bingo', tagline: 'Call numbers, strike five lines', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 6], solo: 3, width: 0, height: 0, how: 'Take turns calling a number from your card. Every card strikes it. First to five full lines shouts BINGO.' },
   { id: 'memory', name: 'Memory Match', tagline: 'Flip two, find the pairs', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 2, width: 0, height: 0, how: 'Flip two cards. A pair is yours and you go again. Most pairs wins.' },
-  { id: 'npat', name: 'Name Place Animal Thing', tagline: 'One letter, four answers, beat the clock', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 8], solo: 1, width: 0, height: 0, how: 'Write a name, place, animal and thing starting with the letter. Unique answers score 10, shared ones 5. Five rounds.' },
+  { id: 'npat', name: 'Name Place Animal Thing', tagline: 'One letter, four answers, beat the clock', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 8], solo: 1, bots: true, width: 0, height: 0, how: 'Write a real name, place, animal and thing starting with the letter. Made-up words don’t count. Unique answers score 10, shared ones 5. Five rounds.' },
   { id: 'sudoku', name: 'Sudoku', tagline: 'Classic 9 × 9 number puzzle', category: 'puzzle', orientation: 'portrait', kind: 'react', mode: 'race', players: [2, 8], solo: 1, width: 0, height: 0, typical: 1500, typicalTime: [240, 600], how: 'Fill every row, column and box with 1–9. Same puzzle for everyone in a race.' },
 ];
 

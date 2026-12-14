@@ -28,31 +28,38 @@
   --animate-pop: pop 320ms var(--ease-spring) both;
   --animate-rise: rise 520ms var(--ease-spring) both;
 
-  @keyframes push { from { transform: translateX(28px); opacity: 0; } to { transform: none; opacity: 1; } }
-  @keyframes sheet { from { transform: translateY(100%); } to { transform: none; } }
-  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
-  @keyframes pop { from { transform: scale(0.94); opacity: 0; } to { transform: none; opacity: 1; } }
-  @keyframes confetti { 0% { transform: translate3d(0,0,0) rotate(0); opacity: 1; } 100% { transform: translate3d(var(--drift), 105vh, 0) rotate(var(--spin)); opacity: 0.9; } }
-  @keyframes flip-in { from { transform: rotateY(180deg); } to { transform: rotateY(0); } }
-  @keyframes drop-in { 0% { transform: translateY(var(--from)); } 70% { transform: translateY(0); } 85% { transform: translateY(-6%); } 100% { transform: translateY(0); } }
-  @keyframes ring-pulse { 0%,100% { box-shadow: 0 0 0 0 currentColor; } 50% { box-shadow: 0 0 0 6px transparent; } }
-  @keyframes spin-die { 0% { transform: rotate(0) scale(0.8); } 60% { transform: rotate(400deg) scale(1.15); } 100% { transform: rotate(360deg) scale(1); } }
-  @keyframes draw { to { stroke-dashoffset: 0; } }
-  @keyframes rise { from { transform: translateY(14px); opacity: 0; } to { transform: none; opacity: 1; } }
-  @keyframes drift1 { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(8vw,6vh,0) scale(1.15); } }
-  @keyframes drift2 { 0%,100% { transform: translate3d(0,0,0) scale(1.1); } 50% { transform: translate3d(-10vw,-4vh,0) scale(0.9); } }
-  @keyframes drift3 { 0%,100% { transform: translate3d(0,0,0) scale(0.95); } 50% { transform: translate3d(4vw,-8vh,0) scale(1.12); } }
-  @keyframes sheen { from { transform: translateX(-120%) skewX(-20deg); } to { transform: translateX(220%) skewX(-20deg); } }
-  @keyframes bubble-in { from { transform: translateY(10px) scale(0.92); opacity: 0; } to { transform: none; opacity: 1; } }
-  @keyframes shimmer { from { background-position: -200% 0; } to { background-position: 200% 0; } }
-  @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
   --animate-bubble: bubble-in 380ms var(--ease-spring) both;
   --animate-float: float 5s ease-in-out infinite;
   --animate-flash: flash 1.5s ease-out both;
-  @keyframes flash { 0%, 35% { background: color-mix(in oklab, var(--accent) 22%, transparent); } 100% { background: transparent; } }
   --animate-island: island 560ms cubic-bezier(0.34, 1.56, 0.5, 1) both;
-  @keyframes island { 0% { transform: translateY(14px) scale(0.55); } 60% { transform: translateY(-3px) scale(1.06); } 100% { transform: none; } }
 }
+
+/* Keyframes live outside @theme: Tailwind drops theme keyframes that no --animate-* token uses. */
+@keyframes push { from { transform: translateX(28px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes sheet { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pop { from { transform: scale(0.94); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes confetti { 0% { transform: translate3d(0,0,0) rotate(0); opacity: 1; } 100% { transform: translate3d(var(--drift), 105vh, 0) rotate(var(--spin)); opacity: 0.9; } }
+@keyframes flip-in { from { transform: rotateY(180deg); } to { transform: rotateY(0); } }
+@keyframes drop-in { 0% { transform: translateY(var(--from)); } 70% { transform: translateY(0); } 85% { transform: translateY(-6%); } 100% { transform: translateY(0); } }
+@keyframes ring-pulse { 0%,100% { box-shadow: 0 0 0 0 currentColor; } 50% { box-shadow: 0 0 0 6px transparent; } }
+@keyframes spin-die { 0% { transform: rotate(0) scale(0.8); } 60% { transform: rotate(400deg) scale(1.15); } 100% { transform: rotate(360deg) scale(1); } }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+/* Strokes stay visible without it; the animation only draws them in. */
+@keyframes draw-from { from { stroke-dashoffset: 100; } }
+@keyframes ring-out { from { transform: scale(0.6); opacity: 0.85; } to { transform: scale(1.6); opacity: 0; } }
+@keyframes toast-up { 0% { transform: translateY(8px) scale(0.9); opacity: 0; } 15% { transform: none; opacity: 1; } 80% { opacity: 1; } 100% { transform: translateY(-6px); opacity: 0; } }
+@keyframes rise { from { transform: translateY(14px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes drift1 { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(8vw,6vh,0) scale(1.15); } }
+@keyframes drift2 { 0%,100% { transform: translate3d(0,0,0) scale(1.1); } 50% { transform: translate3d(-10vw,-4vh,0) scale(0.9); } }
+@keyframes drift3 { 0%,100% { transform: translate3d(0,0,0) scale(0.95); } 50% { transform: translate3d(4vw,-8vh,0) scale(1.12); } }
+@keyframes sheen { from { transform: translateX(-120%) skewX(-20deg); } to { transform: translateX(220%) skewX(-20deg); } }
+@keyframes bubble-in { from { transform: translateY(10px) scale(0.92); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes shimmer { from { background-position: -200% 0; } to { background-position: 200% 0; } }
+@keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes flash { 0%, 35% { background: color-mix(in oklab, var(--accent) 22%, transparent); } 100% { background: transparent; } }
+@keyframes island { 0% { transform: translateY(14px) scale(0.55); } 60% { transform: translateY(-3px) scale(1.06); } 100% { transform: none; } }
+
 
 @theme inline {
   --color-accent: var(--accent);

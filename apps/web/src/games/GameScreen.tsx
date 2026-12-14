@@ -306,9 +306,9 @@ function Board({ meta, seed, running, touch, rotated, onScore, onOver, onAgain }
         over: () => undefined,
         again: onAgain,
         setSeats:
-          meta.mode === 'turn' && meta.players[1] > 2 && meta.solo > 1
+          meta.mode === 'turn' && meta.players[1] > 2 && (meta.solo > 1 || meta.bots)
             ? (n) => {
-                const k = Math.max(2, Math.min(meta.players[1], n));
+                const k = Math.max(meta.bots ? 1 : 2, Math.min(meta.players[1], n));
                 setSeats(k);
                 setSoloLogs(Array.from({ length: k }, () => []));
               }
@@ -359,7 +359,7 @@ function SessionOverlay({ s, meta, over }: { s: Session; meta: GameMeta; over: b
   };
   const host = s.host === s.me;
   // Computer players can fill empty seats in games that have them (not word games).
-  const botsOk = meta.mode === 'turn' ? meta.solo > 1 : !!meta.typical;
+  const botsOk = meta.mode === 'turn' ? meta.solo > 1 || !!meta.bots : !!meta.typical;
   const free = Math.max(0, s.max - s.joined.length);
   const bots = Math.min(s.wantBots ?? 0, free);
   const seated = s.joined.length + bots;

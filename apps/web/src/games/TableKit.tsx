@@ -143,12 +143,12 @@ export function Confetti({ n = 60 }: { n?: number }) {
 }
 
 /** Alone, in games for 3+: a small picker for how many computer players. */
-export function SeatPicker({ net, max }: { net: Net; max: number }) {
+export function SeatPicker({ net, max, min = 2 }: { net: Net; max: number; min?: number }) {
   if (!net.setSeats || !net.logs.every((l) => l.length === 0)) return null;
   return (
     <div className="flex items-center justify-center gap-1.5 pb-1 text-[12.5px]">
       <span className="muted">Players</span>
-      {[2, 3, 4, 5, 6].filter((n) => n <= max).map((n) => (
+      {[1, 2, 3, 4, 5, 6].filter((n) => n >= min && n <= max).map((n) => (
         <button key={n} onClick={() => net.setSeats!(n)} className={`h-7 w-7 rounded-full font-semibold transition ${net.seats.length === n ? 'bg-accent text-ink-950' : 'bg-black/[0.05] dark:bg-white/[0.07]'}`}>
           {n}
         </button>
