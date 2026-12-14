@@ -44,9 +44,10 @@ export function webPushSender(cfg: Config): PushSender | null {
   if (!cfg.VAPID_PUBLIC_KEY || !cfg.VAPID_PRIVATE_KEY) return null;
   return {
     async send(sub, payload) {
-      const webpush = (await import('web-push')).default;
+      // web-push 4 is ESM with named exports only (no default export in the production bundle).
+      const { sendNotification } = await import('web-push');
       try {
-        await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, {
+        await sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, {
           TTL: 3600,
           urgency: 'high',
           vapidDetails: { subject: cfg.VAPID_SUBJECT, publicKey: cfg.VAPID_PUBLIC_KEY!, privateKey: cfg.VAPID_PRIVATE_KEY! },
