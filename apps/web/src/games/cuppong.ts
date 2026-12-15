@@ -1,4 +1,19 @@
-import { particles, popups, rng, shaker, text, type CreateGame, type Game, type Input } from './core';
+import { particles, popups, rng, roundRect, shaker, text, type CreateGame, type Game, type Input } from './core';
+import { sfx } from './audio';
+import { skin } from './skins';
+
+const CUPS: Record<string, { dark: string; mid: string; deep: string; rim: string; liquid: string; glow?: string }> = {
+  red: { dark: '#a3161a', mid: '#e5383b', deep: '#8d0f13', rim: '#f1f1f1', liquid: '#3a86c8' },
+  blue: { dark: '#163f80', mid: '#3d8bfd', deep: '#0f2c5c', rim: '#f1f1f1', liquid: '#f5b40b' },
+  neon: { dark: '#3a6b00', mid: '#b6ff3b', deep: '#1f3a00', rim: '#eaffc8', liquid: '#ff2bd6', glow: '#b6ff3b' },
+  gold: { dark: '#8a6a00', mid: '#f5c518', deep: '#5c4600', rim: '#fff6d0', liquid: '#7a1f2b' },
+};
+const TABLES: Record<string, { top: string; edge: string; line: string; room: [string, string]; floor: string; club?: boolean; glass?: boolean; wood?: boolean }> = {
+  wood: { top: '#a8743f', edge: '#6b4524', line: 'rgba(255,255,255,0.7)', room: ['#2c2016', '#3e2d1f'], floor: '#1c140d', wood: true },
+  pro: { top: '#1f6b4d', edge: '#154a35', line: 'rgba(255,255,255,0.85)', room: ['#1b2433', '#2c3e50'], floor: '#141a22' },
+  glass: { top: 'rgba(120,160,180,0.35)', edge: 'rgba(160,200,220,0.6)', line: 'rgba(200,240,255,0.8)', room: ['#10161c', '#1d2a33'], floor: '#0b0f13', glass: true },
+  club: { top: '#140d2a', edge: '#ff2bd6', line: 'rgba(25,227,255,0.85)', room: ['#08051a', '#1a0b33'], floor: '#05030f', club: true },
+};
 
 /**
  * Cup Pong: swipe up to throw. Ten cups racked in a triangle at the far end; bounce shots count.
@@ -35,6 +50,15 @@ export const create: CreateGame = (seed, theme, size) => {
   });
   let balls = 15;
   let streak = 0;
+  let slow = 1;
+  let zoom = 1;
+  let focus = { x: 0, y: 0 };
+  let flash = 0;
+  let beat = 0;
+  let aim: { p: number } | null = null;
+  const confetti: { x: number; y: number; vx: number; vy: number; c: string; r: number; vr: number }[] = [];
+  const CUP = () => CUPS[skin('cuppong', 'cups')] ?? CUPS.red!;
+  const TAB = () => TABLES[skin('cuppong', 'table')] ?? TABLES.wood!;
   type Ball = { x: number; y: number; z: number; vx: number; vy: number; vz: number; state: 'ready' | 'flying' | 'done'; age: number; prevY: number; bounces: number; hit: boolean };
   const newBall = (): Ball => ({ x: R.int(-30, 30), y: 44, z: 0, vx: 0, vy: 0, vz: 0, state: 'ready', age: 0, prevY: 44, bounces: 0, hit: false });
   let ball = newBall();
@@ -70,6 +94,10 @@ export const create: CreateGame = (seed, theme, size) => {
     ball.vx = (xT - ball.x) / T;
     ball.state = 'flying';
     balls--;
+    sfx('whoosh', 0.6);
+  };
+  const rain = (n: number) => {
+    for (let i = 0; i < n; i++) confetti.push({ x: Math.random() * W, y: -10 - Math.random() * 80, vx: (Math.random() - 0.5) * 60, vy: 40 + Math.random() * 80, c: ['#ffd43b', '#ff5a6e', '#7dd3fc', '#b6ff3b', '#fff'][i % 5]!, r: Math.random() * 6, vr: (Math.random() - 0.5) * 10 });
   };
   const ballScreen = () => proj(ball.x, ball.y, 0);
   const rackScreen = () => proj(0, CUP_H, RACK_Z);
@@ -81,7 +109,28 @@ export const create: CreateGame = (seed, theme, size) => {
     over: false,
     bg: theme.dark ? '#0f1412' : '#e9efe9',
     aimHelp: { ball: ballScreen, target: rackScreen },
-    update(dt: number, input: Input) {
+    update(rawDt: number, input: Input) {
+      // Slow motion as the ball comes down over a cup; the camera leans in on it.
+      const over = ball.state === 'flying' && ball.vy < 0 && ball.y < CUP_H + 70 && cups.some((c) => !c.sunk && Math.hypot(ball.x - c.x, ball.z - c.z) < CUP_R * 1.4);
+      slow += ((over ? 0.35 : 1) - slow) * Math.min(1, rawDt * 10);
+      const dt = rawDt * slow;
+      const bp = proj(ball.x, ball.y, ball.z);
+      const want = ball.state === 'flying' ? { x: (bp.x - W / 2) * 0.35, y: (bp.y - H / 2) * 0.25 } : { x: 0, y: 0 };
+      focus.x += (want.x - focus.x) * Math.min(1, rawDt * 3);
+      focus.y += (want.y - focus.y) * Math.min(1, rawDt * 3);
+      zoom += ((over ? 1.22 : ball.state === 'flying' ? 1.06 : 1) - zoom) * Math.min(1, rawDt * 3);
+      flash = Math.max(0, flash - rawDt * 2);
+      beat += rawDt;
+      const pp = input.pointer;
+      aim = ball.state === 'ready' && pp.down && pp.startY !== undefined ? { p: Math.min(1.7, Math.hypot(pp.x - pp.startX!, pp.y - pp.startY!) / (H * 0.32)) } : null;
+      for (let i = confetti.length - 1; i >= 0; i--) {
+        const q = confetti[i]!;
+        q.vy += 260 * rawDt;
+        q.x += q.vx * rawDt;
+        q.y += q.vy * rawDt;
+        q.r += q.vr * rawDt;
+        if (q.y > H + 20) confetti.splice(i, 1);
+      }
       fx.update(dt);
       pops.update(dt);
       shake.update(dt);
@@ -104,53 +153,141 @@ export const create: CreateGame = (seed, theme, size) => {
       trail.push({ x: ball.x, y: ball.y, z: ball.z });
       if (trail.length > 10) trail.shift();
       if (ball.state === 'done' || ball.age > 3) {
-        if (!ball.hit) streak = 0;
+        if (!ball.hit) {
+          if (streak >= 2) sfx('lose', 0.3);
+          streak = 0;
+        }
         trail.length = 0;
         ball = newBall();
         if (!live().length) {
           game.score += balls * 60;
           pops.add(W / 2, H * 0.45, `ALL CUPS! +${balls * 60}`, '#ffd43b', 14);
           fx.burst(W / 2, H * 0.4, ['#ffd43b', '#fff', theme.accent, '#ef5a4c'], 50, 200, { shape: 'star', life: 1.2 });
+          sfx('cheer');
+          rain(80);
         }
       }
     },
     draw(g: CanvasRenderingContext2D, now: number) {
+      const T = TAB();
       const o = shake.offset();
       g.save();
-      g.translate(o.x, o.y);
+      g.translate(W / 2 + o.x, H / 2 + o.y);
+      g.scale(zoom, zoom);
+      g.translate(-W / 2 - focus.x, -H / 2 - focus.y);
       // room
       const wall = g.createLinearGradient(0, 0, 0, HORIZON);
-      wall.addColorStop(0, theme.dark ? '#1b1f2b' : '#2c3e50');
-      wall.addColorStop(1, theme.dark ? '#262b3a' : '#3d566e');
+      wall.addColorStop(0, T.room[0]);
+      wall.addColorStop(1, T.room[1]);
       g.fillStyle = wall;
-      g.fillRect(-10, -10, W + 20, HORIZON + 10);
-      // string lights
-      for (let i = 0; i < 14; i++) {
-        const x = (i + 0.5) * (W / 14);
-        const y = 18 + Math.sin(i * 0.9) * 6;
-        g.fillStyle = ['#ffd43b', '#ef5a4c', '#4c9be8', '#4cbb4f'][i % 4]!;
-        g.globalAlpha = 0.6 + Math.sin(now * 3 + i) * 0.35;
+      g.fillRect(-60, -60, W + 120, HORIZON + 60);
+      if (T.club) {
+        // club lights: beams sweeping to the beat
+        for (let k = 0; k < 4; k++) {
+          const a = Math.sin(now * 1.3 + k * 1.7) * 0.6;
+          g.save();
+          g.translate((k + 0.5) * (W / 4), -6);
+          g.rotate(a);
+          const beam = g.createLinearGradient(0, 0, 0, HORIZON * 2);
+          const col = ['rgba(255,43,214,0.35)', 'rgba(25,227,255,0.3)', 'rgba(182,255,59,0.25)', 'rgba(255,209,102,0.3)'][k]!;
+          beam.addColorStop(0, col);
+          beam.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = beam;
+          g.beginPath();
+          g.moveTo(-3, 0);
+          g.lineTo(3, 0);
+          g.lineTo(40, HORIZON * 2);
+          g.lineTo(-40, HORIZON * 2);
+          g.fill();
+          g.restore();
+        }
+      } else {
+        // string lights with a soft bloom
+        for (let i = 0; i < 14; i++) {
+          const x = (i + 0.5) * (W / 14);
+          const y = 18 + Math.sin(i * 0.9) * 6;
+          const col = ['#ffd43b', '#ef5a4c', '#4c9be8', '#4cbb4f'][i % 4]!;
+          const on = 0.6 + Math.sin(now * 3 + i) * 0.35;
+          g.globalAlpha = on * 0.25;
+          g.fillStyle = col;
+          g.beginPath();
+          g.arc(x, y, 8, 0, Math.PI * 2);
+          g.fill();
+          g.globalAlpha = on;
+          g.beginPath();
+          g.arc(x, y, 3, 0, Math.PI * 2);
+          g.fill();
+        }
+        g.globalAlpha = 1;
+        g.strokeStyle = 'rgba(0,0,0,0.4)';
         g.beginPath();
-        g.arc(x, y, 3, 0, Math.PI * 2);
-        g.fill();
+        for (let i = 0; i <= 14; i++) g.lineTo(i * (W / 14), 18 + Math.sin((i - 0.5) * 0.9) * 6 - 3);
+        g.stroke();
       }
-      g.globalAlpha = 1;
-      g.fillStyle = theme.dark ? '#121418' : '#24313e';
-      g.fillRect(-10, HORIZON, W + 20, H);
+      if (flash) {
+        g.fillStyle = `rgba(255,255,255,${flash * 0.12})`;
+        g.fillRect(-60, -60, W + 120, H + 120);
+      }
+      g.fillStyle = T.floor;
+      g.fillRect(-60, HORIZON, W + 120, H + 60);
       // table
       const c1 = proj(-TABLE_W, 0, 0);
       const c2 = proj(TABLE_W, 0, 0);
       const c3 = proj(TABLE_W, 0, TABLE_Z);
       const c4 = proj(-TABLE_W, 0, TABLE_Z);
-      g.fillStyle = theme.dark ? '#183a2c' : '#1f6b4d';
+      // shadow under the table
+      g.fillStyle = 'rgba(0,0,0,0.35)';
+      g.beginPath();
+      g.moveTo(c1.x - 8, c1.y + 30);
+      g.lineTo(c2.x + 8, c2.y + 30);
+      g.lineTo(c3.x + 6, c3.y + 10);
+      g.lineTo(c4.x - 6, c4.y + 10);
+      g.fill();
+      g.fillStyle = T.top;
       g.beginPath();
       g.moveTo(c1.x, c1.y);
       g.lineTo(c2.x, c2.y);
       g.lineTo(c3.x, c3.y);
       g.lineTo(c4.x, c4.y);
+      g.closePath();
       g.fill();
-      g.strokeStyle = 'rgba(255,255,255,0.85)';
+      g.save();
+      g.clip();
+      if (T.wood) {
+        g.strokeStyle = 'rgba(0,0,0,0.12)';
+        for (let x = -TABLE_W; x <= TABLE_W; x += 18) {
+          const a = proj(x, 0, 0);
+          const b = proj(x, 0, TABLE_Z);
+          g.beginPath();
+          g.moveTo(a.x, a.y);
+          g.lineTo(b.x, b.y);
+          g.stroke();
+        }
+      }
+      if (T.glass || T.club) {
+        // reflections sliding across a glossy top
+        const sx = ((now * 40) % (W * 2)) - W * 0.5;
+        const refl = g.createLinearGradient(sx, 0, sx + 80, 0);
+        refl.addColorStop(0, 'rgba(255,255,255,0)');
+        refl.addColorStop(0.5, T.club ? 'rgba(255,43,214,0.12)' : 'rgba(255,255,255,0.12)');
+        refl.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = refl;
+        g.fillRect(0, HORIZON, W, H);
+      }
+      g.restore();
+      g.save();
+      if (T.club) {
+        g.shadowColor = T.edge;
+        g.shadowBlur = 12;
+      }
+      g.strokeStyle = T.line;
       g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(c1.x, c1.y);
+      g.lineTo(c2.x, c2.y);
+      g.lineTo(c3.x, c3.y);
+      g.lineTo(c4.x, c4.y);
+      g.closePath();
       g.stroke();
       const m1 = proj(0, 0, 0);
       const m2 = proj(0, 0, TABLE_Z);
@@ -160,8 +297,9 @@ export const create: CreateGame = (seed, theme, size) => {
       g.lineTo(m2.x, m2.y);
       g.stroke();
       g.globalAlpha = 1;
+      g.restore();
       // table front edge thickness
-      g.fillStyle = theme.dark ? '#0e241b' : '#154a35';
+      g.fillStyle = T.edge;
       g.fillRect(c1.x, c1.y, c2.x - c1.x, 14);
       // cups (far first) and the ball at its depth
       const order = cups.map((c, i) => ({ c, i })).sort((a, b) => b.c.z - a.c.z);
@@ -177,6 +315,29 @@ export const create: CreateGame = (seed, theme, size) => {
       fx.draw(g);
       pops.draw(g);
       g.restore();
+      for (const q of confetti) {
+        g.save();
+        g.translate(q.x, q.y);
+        g.rotate(q.r);
+        g.fillStyle = q.c;
+        g.fillRect(-3, -1.5, 6, 3);
+        g.restore();
+      }
+      if (aim) {
+        const b = proj(ball.x, ball.y, 0);
+        const mx = b.x + 30;
+        const my = b.y - 34;
+        g.fillStyle = 'rgba(0,0,0,0.4)';
+        roundRect(g, mx - 4, my - 28, 8, 56, 4);
+        g.fill();
+        g.fillStyle = 'rgba(125,255,176,0.35)';
+        g.fillRect(mx - 4, my + 28 - 56 * (1.2 / 1.7), 8, 56 * (0.4 / 1.7));
+        const f = Math.min(1, aim.p / 1.7);
+        g.fillStyle = Math.abs(aim.p - 1) < 0.2 ? '#7dffb0' : aim.p < 1 ? '#ffd166' : '#ff6b6b';
+        roundRect(g, mx - 3, my + 28 - 56 * f, 6, 56 * f, 3);
+        g.fill();
+      }
+      void beat;
       // HUD: balls left
       for (let i = 0; i < 15; i++) {
         g.fillStyle = i < balls ? '#fff' : 'rgba(255,255,255,0.2)';
@@ -186,7 +347,7 @@ export const create: CreateGame = (seed, theme, size) => {
       }
       text(g, `${live().length} cups`, W - 12, H - 14, 10, '#fff', 'right');
       if (streak >= 2) text(g, `STREAK ×${streak}`, W / 2, HORIZON + 14, 10, '#ffd43b', 'center');
-      if (ball.state === 'ready') {
+      if (ball.state === 'ready' && !aim) {
         const b = proj(ball.x, ball.y, 0);
         g.globalAlpha = 0.45 + Math.sin(now * 5) * 0.25;
         text(g, '↑ SWIPE UP', b.x, b.y + 26, 10, '#fff', 'center');
@@ -206,10 +367,17 @@ export const create: CreateGame = (seed, theme, size) => {
     const rb = CUP_R * 0.7 * bot.k;
     g.globalAlpha = fade;
     // body
+    const cs = CUP();
     const grd = g.createLinearGradient(top.x - rt, 0, top.x + rt, 0);
-    grd.addColorStop(0, '#a3161a');
-    grd.addColorStop(0.35, '#e5383b');
-    grd.addColorStop(1, '#8d0f13');
+    grd.addColorStop(0, cs.dark);
+    grd.addColorStop(0.35, cs.mid);
+    grd.addColorStop(0.55, cs.mid);
+    grd.addColorStop(1, cs.deep);
+    g.save();
+    if (cs.glow) {
+      g.shadowColor = cs.glow;
+      g.shadowBlur = 10;
+    }
     g.fillStyle = grd;
     g.beginPath();
     g.moveTo(top.x - rt, top.y);
@@ -217,15 +385,40 @@ export const create: CreateGame = (seed, theme, size) => {
     g.ellipse(bot.x, bot.y, rb, rb * 0.3, 0, Math.PI, 0, true);
     g.lineTo(top.x + rt, top.y);
     g.fill();
+    g.restore();
+    // glossy highlight strip and ribs
+    g.fillStyle = 'rgba(255,255,255,0.28)';
+    g.beginPath();
+    g.moveTo(top.x - rt * 0.55, top.y + 2);
+    g.lineTo(bot.x - rb * 0.5, bot.y - 2);
+    g.lineTo(bot.x - rb * 0.32, bot.y - 2);
+    g.lineTo(top.x - rt * 0.36, top.y + 2);
+    g.fill();
+    g.strokeStyle = 'rgba(0,0,0,0.15)';
+    g.lineWidth = 1;
+    for (const f of [0.18, 0.32]) {
+      const y = top.y + (bot.y - top.y) * f;
+      const rr = rt + (rb - rt) * f;
+      g.beginPath();
+      g.ellipse(top.x + (bot.x - top.x) * f, y, rr, rr * 0.3, 0, 0, Math.PI);
+      g.stroke();
+    }
     // rim + liquid
-    g.fillStyle = '#f1f1f1';
+    g.fillStyle = cs.rim;
     g.beginPath();
     g.ellipse(top.x, top.y, rt, rt * 0.32, 0, 0, Math.PI * 2);
     g.fill();
-    g.fillStyle = '#3a86c8';
+    g.fillStyle = cs.liquid;
     g.beginPath();
     g.ellipse(top.x, top.y + rt * 0.06, rt * 0.82, rt * 0.24, 0, 0, Math.PI * 2);
     g.fill();
+    // ripples when the cup wobbles
+    if (c.wobble > 0.05) {
+      g.strokeStyle = `rgba(255,255,255,${c.wobble * 0.6})`;
+      g.beginPath();
+      g.ellipse(top.x, top.y + rt * 0.06, rt * 0.82 * (1 - c.wobble * 0.5), rt * 0.24 * (1 - c.wobble * 0.5), 0, 0, Math.PI * 2);
+      g.stroke();
+    }
     g.globalAlpha = 1;
   }
 
@@ -276,9 +469,14 @@ export const create: CreateGame = (seed, theme, size) => {
         const pts = 100 + (streak - 1) * 50 + (ball.bounces ? 50 : 0);
         game.score += pts;
         const p = proj(c.x, CUP_H, c.z);
-        fx.burst(p.x, p.y, ['#7cc4ff', '#3a86c8', '#fff'], 22, 110, { life: 0.7, up: 60 });
+        fx.burst(p.x, p.y, [CUP().liquid, '#ffffff', CUP().mid], 26, 120, { life: 0.8, up: 70 });
         pops.add(p.x, p.y - 16, `${ball.bounces ? 'BOUNCE ' : ''}+${pts}`, ball.bounces ? '#ffd43b' : '#fff', 11);
         shake.kick(4);
+        flash = 1;
+        sfx('splash');
+        sfx(ball.bounces ? 'power' : 'match', 0.7);
+        sfx('crowd', 0.35 + Math.min(0.5, streak * 0.1));
+        if (streak >= 3) rain(14 + streak * 4);
         navigator.vibrate?.(35);
         for (const o of cups) if (!o.sunk && Math.hypot(o.x - c.x, o.z - c.z) < CUP_R * 2.6) o.wobble = 1;
         return;
@@ -298,6 +496,7 @@ export const create: CreateGame = (seed, theme, size) => {
           ball.vy -= 1.5 * vn * uy;
           ball.vz -= 1.5 * vn * uz;
           c.wobble = 1;
+          if (vn < -60) sfx('rim', Math.min(0.8, -vn / 400));
         }
         ball.x = px + ux * (BALL + 1.5);
         ball.y = CUP_H + uy * (BALL + 1.5);
@@ -309,6 +508,7 @@ export const create: CreateGame = (seed, theme, size) => {
           ball.vx -= (1.6 * vn * dx) / dh;
           ball.vz -= (1.6 * vn * dz) / dh;
           c.wobble = 1;
+          if (vn < -60) sfx('tap', 0.6);
         }
         ball.x = c.x + (dx / dh) * (CUP_R + BALL);
         ball.z = c.z + (dz / dh) * (CUP_R + BALL);
@@ -317,6 +517,7 @@ export const create: CreateGame = (seed, theme, size) => {
     // table bounce
     if (ball.y < BALL && Math.abs(ball.x) < TABLE_W && ball.z > 0 && ball.z < TABLE_Z) {
       ball.y = BALL;
+      if (ball.vy < -120) sfx('bounce', Math.min(0.9, -ball.vy / 700));
       ball.vy = Math.abs(ball.vy) * 0.62;
       ball.vx *= 0.9;
       ball.vz *= 0.9;

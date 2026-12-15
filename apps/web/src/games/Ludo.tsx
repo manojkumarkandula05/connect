@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { rng } from './core';
 import type { BoardProps } from './net';
 import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useResult } from './TableKit';
+import { Dice3D } from './Dice3D';
+import { sfx } from './audio';
+import { useSkin } from './skins';
 
 /**
  * Ludo for 2–4. Moves: 'r' rolls the die (the value comes from the shared seed, so nobody can fake a roll),
@@ -10,6 +13,13 @@ import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useResult } from '.
 type Move = 'r' | number;
 const HOME = 56;
 const COLORS = ['#e5484d', '#30a46c', '#f5b40b', '#3e8cf0']; // corners clockwise from top-left
+/** Board styles: token/corner colours, the board, the track cells, the yard insets and the table around it. */
+const LOOKS: Record<string, { colors: string[]; board: string; cell: string; cellStroke: string; inset: string; star: string; table: string; frame: string }> = {
+  classic: { colors: COLORS, board: '#ffffff', cell: '#f4f4f2', cellStroke: 'rgba(0,0,0,0.1)', inset: '#ffffff', star: '#9ca3af', table: 'radial-gradient(circle at 50% 40%, #3b6b4f, #1d3a2a)', frame: '#ffffff' },
+  royal: { colors: ['#b3263e', '#1f7a4d', '#d4a017', '#274c9e'], board: '#fbf3df', cell: '#fffaf0', cellStroke: 'rgba(120,80,20,0.3)', inset: '#fffaf0', star: '#b8860b', table: 'radial-gradient(circle at 50% 40%, #5a1d2a, #2a0b12)', frame: '#7a4a1c' },
+  neon: { colors: ['#ff2bd6', '#3dff9a', '#ffe14d', '#19e3ff'], board: '#0b0820', cell: '#141033', cellStroke: 'rgba(25,227,255,0.35)', inset: '#0b0820', star: '#19e3ff', table: 'radial-gradient(circle at 50% 40%, #1b1440, #05040f)', frame: '#19e3ff' },
+  pastel: { colors: ['#ff8fa3', '#7fd8b4', '#ffd36e', '#8fb8ff'], board: '#fffaf3', cell: '#fff3e6', cellStroke: 'rgba(160,120,180,0.25)', inset: '#ffffff', star: '#c79bd8', table: 'linear-gradient(160deg, #ffe3ef, #e3f0ff)', frame: '#f4c6dd' },
+};
 const TRACK: [number, number][] = [
   [6, 1], [6, 2], [6, 3], [6, 4], [6, 5], [5, 6], [4, 6], [3, 6], [2, 6], [1, 6], [0, 6], [0, 7], [0, 8],
   [1, 8], [2, 8], [3, 8], [4, 8], [5, 8], [6, 9], [6, 10], [6, 11], [6, 12], [6, 13], [6, 14], [7, 14], [8, 14],
@@ -61,6 +71,7 @@ interface State {
   done: boolean;
   winners: number[];
   moves: number;
+  lastMove: [number, number] | null;
 }
 
 function replay(seed: number, logs: Move[][], left: boolean[]): State {
@@ -86,7 +97,9 @@ function replay(seed: number, logs: Move[][], left: boolean[]): State {
       if (p < 0) return r === 6;
       return p < HOME && p + r <= HOME;
     });
+  let lastMove: [number, number] | null = null;
   const apply = (t: number, i: number, r: number) => {
+    lastMove = [t, i];
     const from = tokens[t]![i]!;
     const to = from < 0 ? 0 : from + r;
     tokens[t]![i] = to;
@@ -148,7 +161,7 @@ function replay(seed: number, logs: Move[][], left: boolean[]): State {
   }
   const active = logs.map((_, i) => i).filter((i) => !left[i]);
   if (!winners.length && active.length === 1 && n > 1) winners = active;
-  return { tokens, turn, roll, shown, sixes, k, legal: roll === null ? [] : legalFor(turn, roll), event, done: winners.length > 0, winners, moves };
+  return { tokens, turn, roll, shown, sixes, k, legal: roll === null ? [] : legalFor(turn, roll), event, done: winners.length > 0, winners, moves, lastMove };
 }
 
 function aiChoose(st: State, seat: number, corners: number[]): Move {
@@ -183,50 +196,31 @@ function aiChoose(st: State, seat: number, corners: number[]): Move {
   return best;
 }
 
-const PIPS: Record<number, [number, number][]> = {
-  1: [[50, 50]],
-  2: [[28, 28], [72, 72]],
-  3: [[26, 26], [50, 50], [74, 74]],
-  4: [[28, 28], [72, 28], [28, 72], [72, 72]],
-  5: [[26, 26], [74, 26], [50, 50], [26, 74], [74, 74]],
-  6: [[28, 24], [72, 24], [28, 50], [72, 50], [28, 76], [72, 76]],
-};
-
-function Die({ value, rolling, color, onRoll, can }: { value: number; rolling: boolean; color: string; onRoll: () => void; can: boolean }) {
-  const [face, setFace] = useState(value || 1);
-  useEffect(() => {
-    if (!rolling) return setFace(value || 1);
-    const t = setInterval(() => setFace(1 + Math.floor(Math.random() * 6)), 70);
-    const s = setTimeout(() => (clearInterval(t), setFace(value)), 520);
-    return () => (clearInterval(t), clearTimeout(s));
-  }, [rolling, value]);
-  return (
-    <button disabled={!can} onClick={onRoll} className={`relative h-16 w-16 rounded-[18px] transition ${can ? 'animate-bounce' : ''}`} style={{ animationDuration: '1.2s' }} aria-label={can ? 'Roll the die' : `Die shows ${value}`}>
-      <svg viewBox="0 0 100 100" className="h-full w-full drop-shadow-[0_8px_14px_rgba(0,0,0,0.35)]" style={{ animation: rolling ? 'spin-die 520ms cubic-bezier(.3,1.3,.6,1)' : undefined }}>
-        <rect x="4" y="4" width="92" height="92" rx="22" fill="white" stroke={color} strokeWidth="6" />
-        {(PIPS[face] ?? []).map(([x, y], i) => (
-          <circle key={i} cx={x} cy={y} r="9" fill={face === 6 ? color : '#1b1f1a'} />
-        ))}
-      </svg>
-    </button>
-  );
-}
-
 export default function Ludo({ net }: BoardProps) {
   const n = net.seats.length;
   const corners = cornersFor(n);
   const logs = net.logs as Move[][];
   const st = useMemo(() => replay(net.seed, logs, net.seats.map((s) => s.left)), [net.seed, logs, net.seats]);
   const myTurn = !st.done && st.turn === net.me;
+  const look = LOOKS[useSkin('ludo', 'board')] ?? LOOKS.classic!;
+  const diceStyle = useSkin('ludo', 'dice');
+  const COLORS = look.colors;
   const [rolling, setRolling] = useState(false);
+  const [shakeK, setShakeK] = useState(0);
+  const [burst, setBurst] = useState<{ x: number; y: number; color: string; k: number } | null>(null);
   const lastK = useRef(st.k);
   useEffect(() => {
     if (st.k === lastK.current) return;
     lastK.current = st.k;
     setRolling(true);
-    const t = setTimeout(() => setRolling(false), 560);
+    const t = setTimeout(() => {
+      setRolling(false);
+      if (st.shown === 6) sfx('power', 0.6);
+      if (st.event.endsWith('three')) sfx('error');
+      else if (st.event.endsWith('stuck')) sfx('error', 0.5);
+    }, 1000);
     return () => clearTimeout(t);
-  }, [st.k]);
+  }, [st.k]); // eslint-disable-line react-hooks/exhaustive-deps
   useBot(net, st.turn, st.done || rolling, () => aiChoose(st, st.turn, corners), 650, rolling);
   const text = st.winners[0] === net.me ? 'You won' : `${net.seats[st.winners[0] ?? 0]?.name ?? ''} won`;
   useResult(net, 'ludo', st.done, st.winners, text);
@@ -235,6 +229,7 @@ export default function Ludo({ net }: BoardProps) {
   const [shown, setShown] = useState(st.tokens);
   useEffect(() => {
     const id = setInterval(() => {
+      let stepped = false;
       setShown((cur) => {
         let changed = false;
         const nx = cur.map((tk, s) =>
@@ -243,15 +238,41 @@ export default function Ludo({ net }: BoardProps) {
             if (p === target) return p;
             changed = true;
             if (target < 0 || p < 0 || target < p || target - p > 6) return target; // captured, left the yard or a jump
+            stepped = true;
             return p + 1;
           }),
         );
         return changed ? nx : cur;
       });
-    }, 120);
+      if (stepped) sfx('step', 0.55);
+    }, 150);
     return () => clearInterval(id);
   }, [st.tokens]);
   const moving = shown.some((tk, s) => tk.some((p, i) => p !== st.tokens[s]?.[i]));
+  const lastEvent = useRef(`${st.moves}:${st.event}`);
+  useEffect(() => {
+    const key = `${st.moves}:${st.event}`;
+    if (moving || key === lastEvent.current) return;
+    lastEvent.current = key;
+    const [seatS, what] = st.event.split(':');
+    void seatS;
+    if (what === 'capture') {
+      sfx('capture');
+      sfx('boom', 0.5);
+      setShakeK((k) => k + 1);
+    } else if (what === 'home') {
+      sfx('match');
+      sfx('cheer', 0.5);
+    } else if (what === 'out') sfx('pop');
+    if (what === 'capture' || what === 'home') {
+      // a burst where the moving token landed
+      if (st.lastMove) {
+        const [ms, mi] = st.lastMove;
+        const [r, c] = rot(cellOf(corners[ms]!, mi, st.tokens[ms]![mi]!));
+        setBurst({ x: c * 10, y: r * 10, color: COLORS[corners[ms]!]!, k: Date.now() });
+      }
+    }
+  }, [moving, st.moves]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Turn the board so my corner is at the bottom-left.
   const myCorner = corners[net.me] ?? 0;
@@ -264,9 +285,9 @@ export default function Ludo({ net }: BoardProps) {
   };
   const playing = (corner: number) => corners.includes(corner);
   const C = 10;
-  const cellRect = (cell: [number, number], key: string | number, fill: string | undefined, cls = '', opacity = 1) => {
+  const cellRect = (cell: [number, number], key: string | number, fill: string | undefined, cls = '', opacity = 1, stroke?: string) => {
     const [r, c] = rot(mid(cell));
-    return <rect key={key} x={(c - 0.5) * C + 0.4} y={(r - 0.5) * C + 0.4} width={C - 0.8} height={C - 0.8} rx={1.6} fill={fill} className={cls} strokeWidth={0.4} opacity={opacity} />;
+    return <rect key={key} x={(c - 0.5) * C + 0.4} y={(r - 0.5) * C + 0.4} width={C - 0.8} height={C - 0.8} rx={1.6} fill={fill} stroke={stroke} className={cls} strokeWidth={0.4} opacity={opacity} />;
   };
 
   const counts = new Map<string, number>();
@@ -282,15 +303,24 @@ export default function Ludo({ net }: BoardProps) {
   );
 
   return (
-    <div className="absolute inset-0 flex flex-col items-center">
+    <div className="absolute inset-0 flex flex-col items-center" style={{ background: look.table }}>
       <Players net={net} colors={net.seats.map((_, i) => COLORS[corners[i]!]!)} turn={st.done ? undefined : st.turn} scores={st.tokens.map((tk) => `${tk.filter((p) => p === HOME).length}/4`)} />
       {net.solo && <SeatPicker net={net} max={4} />}
       <TurnLine net={net} turn={st.turn} done={st.done}>
         {st.event.endsWith('capture') && !moving ? <div className="animate-pop rounded-full bg-black/80 px-4 py-1.5 text-[13.5px] font-semibold text-white">💥 Captured! Roll again</div> : myTurn ? <div className="animate-pop rounded-full px-4 py-1.5 text-[13.5px] font-semibold text-white" style={{ background: COLORS[corners[net.me]!] }}>{st.roll === null ? 'Your turn: tap the die' : 'Pick a token to move'}</div> : undefined}
       </TurnLine>
       <div className="flex min-h-0 w-full flex-1 items-center justify-center px-2">
-        <svg viewBox="-2 -2 154 154" className="aspect-square h-auto max-h-full w-full max-w-[520px]">
-          <rect x="-2" y="-2" width="154" height="154" rx="10" className="fill-white dark:fill-ink-900" />
+        <div className="aspect-square h-auto max-h-full w-full max-w-[520px]" style={{ perspective: 1100 }}>
+        <svg key={shakeK} viewBox="-4 -4 158 158" className="h-full w-full" style={{ transform: 'rotateX(9deg)', transformOrigin: '50% 60%', filter: 'drop-shadow(0 22px 26px rgba(0,0,0,0.45))', animation: shakeK ? 'board-shake 420ms ease-out' : undefined }}>
+          <defs>
+            <radialGradient id="ludo-pawn" cx="35%" cy="30%" r="75%">
+              <stop offset="0" stopColor="white" stopOpacity="0.85" />
+              <stop offset="0.35" stopColor="white" stopOpacity="0" />
+              <stop offset="1" stopColor="black" stopOpacity="0.35" />
+            </radialGradient>
+          </defs>
+          <rect x="-4" y="-4" width="158" height="158" rx="12" fill={look.frame} />
+          <rect x="-2" y="-2" width="154" height="154" rx="10" fill={look.board} />
           {[0, 1, 2, 3].map((corner) => {
             const [r0, c0] = YARD_BOX[corner]!;
             const [a, b] = [rot([r0, c0]), rot([r0 + 6, c0 + 6])];
@@ -299,7 +329,7 @@ export default function Ludo({ net }: BoardProps) {
             return (
               <g key={corner} opacity={playing(corner) ? 1 : 0.28}>
                 <rect x={left * C} y={top * C} width={6 * C} height={6 * C} rx={6} fill={COLORS[corner]} />
-                <rect x={left * C + 8} y={top * C + 8} width={6 * C - 16} height={6 * C - 16} rx={6} className="fill-white dark:fill-ink-800" />
+                <rect x={left * C + 8} y={top * C + 8} width={6 * C - 16} height={6 * C - 16} rx={6} fill={look.inset} />
                 {YARD[corner]!.map((yc, i) => {
                   const [yr, ycc] = rot(yc);
                   return <circle key={i} cx={ycc * C} cy={yr * C} r={4.4} fill={COLORS[corner]} opacity={0.28} />;
@@ -313,9 +343,9 @@ export default function Ludo({ net }: BoardProps) {
             const [r, c] = rot(mid(cell));
             return (
               <g key={a}>
-                {cellRect(cell, 'c', startOf >= 0 ? COLORS[startOf] : undefined, startOf >= 0 ? '' : 'fill-black/[0.03] stroke-black/10 dark:fill-white/[0.04] dark:stroke-white/10', startOf >= 0 && !playing(startOf) ? 0.35 : 1)}
+                {cellRect(cell, 'c', startOf >= 0 ? COLORS[startOf] : look.cell, '', startOf >= 0 && !playing(startOf) ? 0.35 : 1, startOf >= 0 ? undefined : look.cellStroke)}
                 {(star || startOf >= 0) && (
-                  <text x={c * C} y={r * C + 0.4} textAnchor="middle" dominantBaseline="middle" fontSize={6.5} fill={startOf >= 0 ? 'white' : '#9ca3af'}>
+                  <text x={c * C} y={r * C + 0.4} textAnchor="middle" dominantBaseline="middle" fontSize={6.5} fill={startOf >= 0 ? 'white' : look.star}>
                     ★
                   </text>
                 )}
@@ -326,25 +356,43 @@ export default function Ludo({ net }: BoardProps) {
           {HOME_TRI.map((tri, corner) => (
             <polygon key={corner} points={tri.map((pt) => rot(pt)).map(([r, c]) => `${c * C},${r * C}`).join(' ')} fill={COLORS[corner]} opacity={playing(corner) ? 1 : 0.3} />
           ))}
-          {tokenEls.map(({ s, i, x, y, p }) => {
-            const legal = myTurn && st.roll !== null && st.legal.includes(i) && s === net.me && !moving;
-            const col = COLORS[corners[s]!]!;
-            return (
-              <g key={`${s}-${i}`} style={{ transform: `translate(${x}px, ${y}px)`, transition: 'transform 140ms ease-out', cursor: legal ? 'pointer' : undefined }} onClick={() => legal && net.play(i)}>
-                {legal && <circle r={6.6} fill="none" stroke={col} strokeWidth={1.4} className="animate-ping" style={{ transformBox: 'fill-box', transformOrigin: 'center' }} />}
-                <ellipse cx={0} cy={3.4} rx={3.6} ry={1.4} fill="rgba(0,0,0,0.25)" />
-                <circle r={legal ? 4.6 : 4} fill={col} stroke="white" strokeWidth={1.3} />
-                <circle cx={-1.2} cy={-1.3} r={1.3} fill="white" opacity={0.55} />
-                {p === HOME && <circle r={1.4} fill="white" />}
-                {legal && <circle r={9} fill="transparent" />}
-              </g>
-            );
-          })}
+          {tokenEls
+            .sort((a, b) => a.y - b.y)
+            .map(({ s, i, x, y, p }) => {
+              const legal = myTurn && st.roll !== null && st.legal.includes(i) && s === net.me && !moving;
+              const col = COLORS[corners[s]!]!;
+              return (
+                <g key={`${s}-${i}`} style={{ transform: `translate(${x}px, ${y}px)`, transition: 'transform 150ms cubic-bezier(.3,.7,.4,1)', cursor: legal ? 'pointer' : undefined }} onClick={() => legal && net.play(i)}>
+                  {legal && <circle r={6.6} fill="none" stroke={col} strokeWidth={1.4} className="animate-ping" style={{ transformBox: 'fill-box', transformOrigin: 'center' }} />}
+                  <ellipse cx={0} cy={3.6} rx={3.8} ry={1.5} fill="rgba(0,0,0,0.3)" />
+                  {/* the pawn hops on every square it steps onto */}
+                  <g key={p} style={{ animation: `${legal ? 'pawn-bob 900ms ease-in-out infinite' : 'pawn-hop 150ms ease-out'}` }}>
+                    <path d="M-3.8 3.2 Q-3.6 -0.6 -1.7 -2.2 L1.7 -2.2 Q3.6 -0.6 3.8 3.2 Z" fill={col} stroke="rgba(255,255,255,0.9)" strokeWidth={0.6} />
+                    <path d="M-3.8 3.2 Q-3.6 -0.6 -1.7 -2.2 L1.7 -2.2 Q3.6 -0.6 3.8 3.2 Z" fill="url(#ludo-pawn)" />
+                    <ellipse cx={0} cy={3.2} rx={3.8} ry={1.1} fill={col} stroke="rgba(255,255,255,0.9)" strokeWidth={0.5} />
+                    <circle cx={0} cy={-3.6} r={2.5} fill={col} stroke="rgba(255,255,255,0.9)" strokeWidth={0.6} />
+                    <circle cx={0} cy={-3.6} r={2.5} fill="url(#ludo-pawn)" />
+                    {p === HOME && <text y={-2.6} textAnchor="middle" fontSize={3} fill="white">★</text>}
+                  </g>
+                  {legal && <circle r={9} fill="transparent" />}
+                </g>
+              );
+            })}
+          {burst && (
+            <g key={burst.k} transform={`translate(${burst.x} ${burst.y})`}>
+              {Array.from({ length: 12 }, (_, k) => {
+                const a = (k / 12) * Math.PI * 2;
+                return <circle key={k} r={1.4} fill={k % 2 ? burst.color : '#fff'} style={{ ['--dx' as string]: `${Math.cos(a) * 14}px`, ['--dy' as string]: `${Math.sin(a) * 14}px`, animation: 'spark-out 650ms ease-out forwards' }} />;
+              })}
+              <circle r={2} fill="none" stroke={burst.color} strokeWidth={1.2} style={{ animation: 'ring-out 600ms ease-out forwards', transformBox: 'fill-box', transformOrigin: 'center' }} />
+            </g>
+          )}
         </svg>
+        </div>
       </div>
-      <div className="flex h-24 shrink-0 items-center justify-center gap-4">
-        <Die value={st.shown} rolling={rolling} color={COLORS[corners[st.turn]!]!} can={myTurn && st.roll === null && !rolling && !moving} onRoll={() => net.play('r')} />
-        <div className="w-28 text-[12.5px] muted">{st.event.endsWith('three') ? 'Three sixes: turn lost' : st.event.endsWith('stuck') ? 'No move possible' : st.shown === 6 ? 'Six! Roll again after moving' : 'Six to leave the yard'}</div>
+      <div className="flex h-28 shrink-0 items-center justify-center gap-3">
+        <Dice3D value={st.shown || null} k={st.k} size={52} style={diceStyle} onClick={() => net.play('r')} disabled={!(myTurn && st.roll === null && !rolling && !moving)} glow={myTurn && st.roll === null && !rolling && !moving ? COLORS[corners[net.me]!] : undefined} />
+        <div className="w-28 text-[12.5px] font-medium text-white/80">{st.event.endsWith('three') ? 'Three sixes: turn lost' : st.event.endsWith('stuck') ? 'No move possible' : st.shown === 6 ? 'Six! Roll again after moving' : 'Six to leave the yard'}</div>
       </div>
       {st.done && !moving && <ResultPanel net={net} winners={st.winners} />}
     </div>

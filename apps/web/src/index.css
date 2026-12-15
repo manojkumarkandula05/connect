@@ -51,6 +51,15 @@
 @keyframes dice-hop { 0% { transform: translateY(0) scale(1); } 18% { transform: translateY(-55%) scale(1.08); } 45% { transform: translateY(0) scale(1); } 60% { transform: translateY(-14%); } 75% { transform: translateY(0); } 85% { transform: translateY(-4%); } 100% { transform: translateY(0); } }
 @keyframes card-in { from { transform: translate(var(--from)) rotate(-30deg) scale(0.6); opacity: 0.2; } }
 @keyframes shake-x { 20% { transform: translateX(-8px); } 40% { transform: translateX(7px); } 60% { transform: translateX(-5px); } 80% { transform: translateX(3px); } }
+@keyframes pawn-hop { 0% { transform: translateY(0); } 45% { transform: translateY(-3.5px) scaleY(1.05); } 85% { transform: translateY(0) scaleY(0.92); } 100% { transform: none; } }
+@keyframes pawn-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+@keyframes spark-out { from { transform: translate(0,0); opacity: 1; } to { transform: translate(var(--dx),var(--dy)); opacity: 0; } }
+@keyframes ring-out { from { transform: scale(1); opacity: 1; } to { transform: scale(7); opacity: 0; } }
+@keyframes board-shake { 0%,100% { translate: 0 0; } 20% { translate: -4px 2px; } 40% { translate: 4px -2px; } 60% { translate: -2px 1px; } 80% { translate: 2px 0; } }
+@keyframes disc-drop { 0% { transform: translateY(var(--from)); animation-timing-function: cubic-bezier(.55,0,1,.45); } 62% { transform: translateY(0); animation-timing-function: cubic-bezier(0,.55,.45,1); } 74% { transform: translateY(-14%); animation-timing-function: cubic-bezier(.55,0,1,.45); } 86% { transform: translateY(0); animation-timing-function: cubic-bezier(0,.55,.45,1); } 93% { transform: translateY(-4%); animation-timing-function: cubic-bezier(.55,0,1,.45); } 100% { transform: translateY(0); } }
+@keyframes win-glow { 0%,100% { box-shadow: 0 0 0 0 transparent; transform: scale(1); } 50% { box-shadow: 0 0 18px 4px var(--glow); transform: scale(1.06); } }
+@keyframes line-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes board-thump { 0% { transform: translateY(0); } 30% { transform: translateY(1.5px); } 100% { transform: none; } }
 @keyframes toast-up { 0% { transform: translateY(8px) scale(0.9); opacity: 0; } 15% { transform: none; opacity: 1; } 80% { opacity: 1; } 100% { transform: translateY(-6px); opacity: 0; } }
 @keyframes rise { from { transform: translateY(14px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes drift1 { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(8vw,6vh,0) scale(1.15); } }
