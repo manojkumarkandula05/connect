@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import type { BoardProps } from './net';
 import { SEAT_COLORS } from './net';
-import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useResult } from './TableKit';
+import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useMoveSound, useResult } from './TableKit';
+import { useSkin } from './skins';
 
 /**
  * Dots & Boxes on a 6 × 7 grid of dots (5 × 6 boxes). Moves are edge numbers.
@@ -91,6 +92,13 @@ function aiMove(edges: number[]): number {
   return best;
 }
 
+/** Paper looks (notebook uses the app's light/dark colours). */
+const PAPERS: Record<string, { bg: string; grid: string; dot: string }> = {
+  chalk: { bg: '#1f3a2e', grid: 'rgba(255,255,255,0.06)', dot: '#e8f0e8' },
+  blueprint: { bg: '#123a73', grid: 'rgba(207,227,255,0.16)', dot: '#e8f1ff' },
+  kraft: { bg: '#c9a678', grid: 'rgba(91,58,30,0.14)', dot: '#4a2e17' },
+};
+
 const S = 56; // dot spacing (svg units)
 const P = 26;
 const W = (C - 1) * S + P * 2;
@@ -115,6 +123,8 @@ export default function Dots({ net }: BoardProps) {
   const st = useMemo(() => replay(logs, net.seats.map((s) => s.left)), [logs, net.seats]);
   const myTurn = !st.done && st.turn === net.me;
   useBot(net, st.turn, st.done, () => aiMove(st.edges), 650);
+  useMoveSound(net, () => (st.run > 0 ? 'capture' : 'draw'));
+  const paper = PAPERS[useSkin('dots', 'paper')];
   const text = st.winners.length === 1 ? (st.winners[0] === net.me ? 'You won' : `${net.seats[st.winners[0]!]!.name} won`) : st.winners.length ? 'It’s a tie' : '';
   useResult(net, 'dots', st.done, st.winners, `${text} · ${st.scores.join('–')}`);
 
@@ -233,8 +243,8 @@ export default function Dots({ net }: BoardProps) {
           <svg
             ref={svg}
             viewBox={`0 0 ${W} ${H}`}
-            className="h-full w-full select-none rounded-[20px] bg-[#fbfaf5] dark:bg-[#17191b]"
-            style={{ touchAction: 'none' }}
+            className={`h-full w-full select-none rounded-[20px] ${paper ? '' : 'bg-[#fbfaf5] dark:bg-[#17191b]'}`}
+            style={{ touchAction: 'none', background: paper?.bg }}
             onPointerDown={onDown}
             onPointerMove={onMove}
             onPointerUp={onUp}
@@ -244,7 +254,7 @@ export default function Dots({ net }: BoardProps) {
             {/* notebook paper */}
             <defs>
               <pattern id="dots-grid" width={S / 4} height={S / 4} patternUnits="userSpaceOnUse" x={P} y={P}>
-                <path d={`M ${S / 4} 0 L 0 0 0 ${S / 4}`} fill="none" className="stroke-[#5b8def]/[0.10] dark:stroke-white/[0.05]" strokeWidth={0.8} />
+                <path d={`M ${S / 4} 0 L 0 0 0 ${S / 4}`} fill="none" className={paper ? '' : 'stroke-[#5b8def]/[0.10] dark:stroke-white/[0.05]'} stroke={paper?.grid} strokeWidth={0.8} />
               </pattern>
               <filter id="dots-glow" x="-50%" y="-50%" width="200%" height="200%">
                 <feGaussianBlur stdDeviation="2.2" />
@@ -318,7 +328,7 @@ export default function Dots({ net }: BoardProps) {
                   {near && myTurn && <circle cx={x} cy={y} r={11} fill={myColor} opacity={0.22} className="animate-pulse" />}
                   {active && <circle cx={x} cy={y} r={13} fill={myColor} opacity={0.3} />}
                   <circle cx={x} cy={y + 1.2} r={6.6} fill="rgba(0,0,0,0.18)" />
-                  <circle cx={x} cy={y} r={active ? 7.6 : 6.4} className={active ? '' : 'fill-ink-800 dark:fill-ink-100'} fill={active ? myColor : undefined} style={{ transition: 'r 150ms' }} />
+                  <circle cx={x} cy={y} r={active ? 7.6 : 6.4} className={active || paper ? '' : 'fill-ink-800 dark:fill-ink-100'} fill={active ? myColor : paper?.dot} style={{ transition: 'r 150ms' }} />
                   <circle cx={x - 1.8} cy={y - 1.8} r={1.8} fill="white" opacity={0.55} />
                 </g>
               );

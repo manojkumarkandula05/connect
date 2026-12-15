@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { BoardProps } from './net';
 import { SEAT_COLORS } from './net';
-import { Players, ResultPanel, TurnLine, resultText, useBot, useResult } from './TableKit';
+import { Players, ResultPanel, TurnLine, resultText, useBot, useMoveSound, useResult } from './TableKit';
+import { skin, useSkin } from './skins';
+import { sfx } from './audio';
 
 /** Tic Tac Toe, first to three rounds. Moves are cell numbers 0–8. */
 const LINES = [
@@ -78,12 +80,21 @@ function bestMove(b: Cell[], me: number): number {
   return pick;
 }
 
+const MARK_SETS: Record<string, { colors?: [string, string]; emoji?: [string, string]; glow?: boolean }> = {
+  neon: { colors: ['#19e3ff', '#ff2bd6'], glow: true },
+  pets: { emoji: ['🐱', '🐶'] },
+  fruit: { emoji: ['🍓', '🍋'] },
+};
+const markColor = (seat: number) => MARK_SETS[skin('tictactoe', 'marks')]?.colors?.[seat] ?? SEAT_COLORS[seat]!;
+
 function Mark({ seat }: { seat: number }) {
-  const c = SEAT_COLORS[seat];
+  const set = MARK_SETS[useSkin('tictactoe', 'marks')];
+  if (set?.emoji) return <span className="text-[clamp(34px,11vw,64px)] leading-none drop-shadow-[0_6px_10px_rgba(0,0,0,0.25)]" style={{ animation: 'pop 360ms var(--ease-spring) both' }}>{set.emoji[seat]}</span>;
+  const c = markColor(seat);
   // Visible by default; the animation only draws the stroke in (so a phone that skips it still shows the mark).
   const st = { stroke: c, strokeWidth: 11, strokeLinecap: 'round' as const, fill: 'none', strokeDasharray: 100 };
   return (
-    <svg viewBox="0 0 100 100" className="h-[68%] w-[68%] drop-shadow-[0_4px_10px_rgba(0,0,0,0.15)]">
+    <svg viewBox="0 0 100 100" className="h-[68%] w-[68%] drop-shadow-[0_4px_10px_rgba(0,0,0,0.15)]" style={set?.glow ? { filter: `drop-shadow(0 0 6px ${c})` } : undefined}>
       {seat === 0 ? (
         <>
           <path pathLength={100} d="M22 22 L78 78" style={{ ...st, animation: 'draw-from 220ms ease-out both' }} />
@@ -105,7 +116,7 @@ function Strike({ line, seat }: { line: number[]; seat: number }) {
   const dy = (y2 - y1) * 0.18;
   return (
     <svg viewBox="0 0 3 3" className="pointer-events-none absolute inset-0 h-full w-full">
-      <line x1={x1 - dx} y1={y1 - dy} x2={x2 + dx} y2={y2 + dy} stroke={SEAT_COLORS[seat]} strokeWidth={0.09} strokeLinecap="round" pathLength={100} strokeDasharray={100} style={{ animation: 'draw-from 360ms ease-out 120ms both', filter: 'drop-shadow(0 0 0.06px rgba(0,0,0,0.4))' }} />
+      <line x1={x1 - dx} y1={y1 - dy} x2={x2 + dx} y2={y2 + dy} stroke={markColor(seat)} strokeWidth={0.09} strokeLinecap="round" pathLength={100} strokeDasharray={100} style={{ animation: 'draw-from 360ms ease-out 120ms both', filter: 'drop-shadow(0 0 0.06px rgba(0,0,0,0.4))' }} />
     </svg>
   );
 }
@@ -124,6 +135,10 @@ export default function TicTacToe({ net }: BoardProps) {
   const view = (showLast || st.done) && st.last ? st.last : { board: st.board, line: null as number[] | null, winner: -1 };
   const myTurn = !st.done && !showLast && st.turn === net.me;
   useBot(net, st.turn, st.done || showLast, () => bestMove(st.board, st.turn), 600, showLast);
+  useMoveSound(net, 'place');
+  useEffect(() => {
+    if (st.rounds && !st.done) sfx(st.last?.winner === net.me ? 'match' : st.last?.winner === -1 ? 'turn' : 'error');
+  }, [st.rounds]); // eslint-disable-line react-hooks/exhaustive-deps
   useResult(net, 'tictactoe', st.done, st.winners, resultText(net, st.winners));
 
   return (

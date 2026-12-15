@@ -1,12 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { rng } from './core';
 import type { BoardProps } from './net';
 import { SEAT_COLORS } from './net';
-import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useResult } from './TableKit';
+import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useMoveSound, useResult } from './TableKit';
+import { useSkin } from './skins';
 
 /** Memory Match: 12 pairs on a 4 × 6 table. Each move flips one card (two per turn). */
 const FACES = ['🍉', '🚀', '🦊', '🌵', '🎈', '🐙', '🍩', '⚡', '🎧', '🌙', '🦋', '🍀', '🐢', '🎲', '🔥', '🍒'];
 const PAIRS = 12;
+/** Other decks: the same 16 slots, different pictures. */
+const DECKS: Record<string, string[]> = {
+  animals: ['🐼', '🦁', '🐸', '🐵', '🦄', '🐙', '🐧', '🦉', '🐢', '🦊', '🐨', '🐯', '🐳', '🦒', '🐝', '🐞'],
+  fruit: ['🍉', '🍓', '🍍', '🥝', '🍒', '🍑', '🍋', '🍇', '🥭', '🍎', '🍐', '🫐', '🥥', '🍌', '🍊', '🍈'],
+  space: ['🪐', '🚀', '🌙', '⭐', '☄️', '🛸', '👽', '🌍', '🌞', '🔭', '🛰️', '🌌', '👩‍🚀', '🌠', '🌑', '💫'],
+  sports: ['⚽', '🏀', '🏈', '⚾', '🎾', '🏐', '🏓', '🏸', '🥊', '⛳', '🏒', '🎳', '🏹', '🥏', '🛹', '🏆'],
+};
 
 function deck(seed: number) {
   const R = rng(seed ^ 0x5eed);
@@ -93,6 +101,15 @@ export default function Memory({ net }: BoardProps) {
   const myTurn = !st.done && !busy && st.turn === net.me;
   useBot(net, st.turn, st.done || busy, () => aiPick(cards, st.owner, st.open, st.seen, 0.72), 650, busy);
   const text = st.winners.length === 1 ? (st.winners[0] === net.me ? 'You won' : `${net.seats[st.winners[0]!]!.name} won`) : 'It’s a tie';
+  const deckId = useSkin('memory', 'deck');
+  const face = (f: string) => DECKS[deckId]?.[FACES.indexOf(f)] ?? f;
+  const pairs = st.owner.filter((o) => o >= 0).length;
+  const lastPairs = useRef(pairs);
+  useMoveSound(net, () => {
+    const got = pairs > lastPairs.current;
+    lastPairs.current = pairs;
+    return got ? 'match' : 'flip';
+  });
   useResult(net, 'memory', st.done, st.winners, `${text} · ${st.scores.join('–')}`);
 
   return (
@@ -112,7 +129,7 @@ export default function Memory({ net }: BoardProps) {
                 onClick={() => net.play(i)}
                 className="relative h-full w-full transition-transform duration-500 [transform-style:preserve-3d]"
                 style={{ transform: up ? 'rotateY(180deg)' : undefined, transitionTimingFunction: 'cubic-bezier(.3,1.4,.5,1)' }}
-                aria-label={up ? f : `Card ${i + 1}`}
+                aria-label={up ? face(f) : `Card ${i + 1}`}
               >
                 <span className="absolute inset-0 grid place-items-center rounded-[14px] bg-[linear-gradient(135deg,color-mix(in_oklab,var(--accent)_75%,white),color-mix(in_oklab,var(--accent)_70%,black))] shadow-[0_6px_14px_-8px_rgba(0,0,0,0.5),inset_0_0_0_3px_rgba(255,255,255,0.35)] [backface-visibility:hidden]">
                   <span className="h-[34%] w-[34%] rotate-45 rounded-[5px] border-2 border-white/60" />
@@ -121,7 +138,7 @@ export default function Memory({ net }: BoardProps) {
                   className={`absolute inset-0 grid place-items-center rounded-[14px] bg-white text-[clamp(20px,7vw,40px)] shadow-[0_6px_14px_-8px_rgba(0,0,0,0.5)] [backface-visibility:hidden] [transform:rotateY(180deg)] dark:bg-ink-800 ${o >= 0 ? 'ring-[3px]' : ''}`}
                   style={o >= 0 ? { ['--tw-ring-color' as string]: SEAT_COLORS[o], animation: 'pop 420ms var(--ease-spring)' } : undefined}
                 >
-                  {f}
+                  {face(f)}
                 </span>
               </button>
             );

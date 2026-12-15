@@ -1,8 +1,9 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { rng } from './core';
 import type { BoardProps } from './net';
 import { SEAT_COLORS } from './net';
-import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useResult } from './TableKit';
+import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useMoveSound, useResult } from './TableKit';
+import { useSkin } from './skins';
 
 /** Bingo with 1–25 cards: players take turns calling a number; first to five full lines wins. */
 const LINES = [
@@ -74,6 +75,14 @@ export default function Bingo({ net }: BoardProps) {
   const hot = new Set(myLines.flat());
   const myTurn = !st.done && st.turn === net.me;
   useBot(net, st.turn, st.done, () => aiCall(cards[st.turn]!, st.set), 800);
+  const cardStyle = useSkin('bingo', 'card');
+  const myCol = ({ lounge: '#c9962e', pop: '#ff2bd6' } as Record<string, string>)[cardStyle] ?? SEAT_COLORS[net.me]!;
+  const lineCount = useRef(myLines.length);
+  useMoveSound(net, () => {
+    const more = myLines.length > lineCount.current;
+    lineCount.current = myLines.length;
+    return more ? 'match' : 'pop';
+  });
   const text = st.winners.length === 1 ? (st.winners[0] === net.me ? 'You won · BINGO!' : `${net.seats[st.winners[0]!]!.name} won · BINGO`) : 'Tie · BINGO!';
   useResult(net, 'bingo', st.done, st.winners, text);
   const lastNum = st.called[st.called.length - 1];
@@ -99,7 +108,7 @@ export default function Bingo({ net }: BoardProps) {
         </div>
         <div className="grid w-full max-w-[400px] grid-cols-5 gap-1.5">
           {WORD.split('').map((ch, i) => (
-            <div key={ch} className={`grid aspect-[1/0.8] place-items-center rounded-[14px] text-[clamp(20px,6vw,30px)] font-black transition-all duration-500 ${i < myLines.length ? 'scale-105 text-white' : 'bg-black/[0.05] text-black/20 dark:bg-white/[0.06] dark:text-white/20'}`} style={i < myLines.length ? { background: SEAT_COLORS[net.me], boxShadow: `0 8px 20px -10px ${SEAT_COLORS[net.me]}` } : undefined}>
+            <div key={ch} className={`grid aspect-[1/0.8] place-items-center rounded-[14px] text-[clamp(20px,6vw,30px)] font-black transition-all duration-500 ${i < myLines.length ? 'scale-105 text-white' : 'bg-black/[0.05] text-black/20 dark:bg-white/[0.06] dark:text-white/20'}`} style={i < myLines.length ? { background: myCol, boxShadow: `0 8px 20px -10px ${myCol}` } : undefined}>
               {ch}
             </div>
           ))}
@@ -114,7 +123,7 @@ export default function Bingo({ net }: BoardProps) {
                 disabled={!myTurn || struck}
                 onClick={() => net.play(num)}
                 className={`relative grid place-items-center rounded-[14px] text-[clamp(16px,5vw,24px)] font-bold tabular-nums transition-all duration-300 ${struck ? (line ? 'text-white' : 'bg-black/[0.03] text-black/35 dark:bg-white/[0.03] dark:text-white/35') : 'bg-white shadow-[0_3px_10px_-6px_rgba(0,0,0,0.4)] enabled:hover:-translate-y-0.5 enabled:active:scale-95 dark:bg-white/[0.08]'}`}
-                style={line ? { background: SEAT_COLORS[net.me], animation: 'pop 380ms var(--ease-spring)' } : undefined}
+                style={line ? { background: myCol, animation: 'pop 380ms var(--ease-spring)' } : undefined}
               >
                 {num}
                 {struck && !line && (

@@ -1,6 +1,8 @@
 import { clamp, particles, popups, rng, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { moveBody, overlap } from './platform';
 import { palette } from './palette';
+import { sfx } from './audio';
+import { skin } from './skins';
 
 /** Rebound: roll and bounce a rubber ball through rings to the portal. Spikes pop it. */
 export const create: CreateGame = (seed, theme) => {
@@ -28,6 +30,9 @@ export const create: CreateGame = (seed, theme) => {
   let squash = 0;
   let hurt = 0;
   let cam = 0;
+  /** Camera zoom: 1 normally; eases out when the ball flies high so it never leaves the frame. */
+  let zoom = 1;
+  const WORLD_H = ROWS * T + 4;
   let won = 0;
 
   const build = () => {
@@ -103,14 +108,113 @@ export const create: CreateGame = (seed, theme) => {
   const die = () => {
     fx.burst(ball.x + 7, ball.y + 7 - cam * 0, [P.danger, '#fff'], 22, 140, { life: 0.7 });
     shake.kick(7);
+    sfx('boom', 0.7);
     navigator.vibrate?.(70);
     lives--;
     if (lives <= 0) game.over = true;
     else respawn();
   };
+  /** The ball in the chosen style. */
+  const drawBall = (g: CanvasRenderingContext2D, cx: number, cy: number, sq: number, spin: number, t: number) => {
+    const kind = skin('rebound', 'ball');
+    const rx = 7 * (1 + sq);
+    const ry = 7 * (1 - sq);
+    g.save();
+    g.translate(cx, cy);
+    // soft shadow-side shading
+    const base: Record<string, string> = { rubber: P.danger, tennis: '#d7f24a', basket: '#e8792c', beach: '#ffffff', planet: '#6b5cff', eye: '#ffffff' };
+    const grd = g.createRadialGradient(-2.5, -2.5, 1, 0, 0, 8);
+    grd.addColorStop(0, '#ffffff');
+    grd.addColorStop(0.25, base[kind] ?? P.danger);
+    grd.addColorStop(1, kind === 'planet' ? '#24185c' : 'rgba(0,0,0,0.35)');
+    g.fillStyle = base[kind] ?? P.danger;
+    g.beginPath();
+    g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    g.fill();
+    g.save();
+    g.clip();
+    g.rotate(spin);
+    g.lineWidth = 1.4;
+    if (kind === 'tennis') {
+      g.strokeStyle = '#ffffff';
+      g.beginPath();
+      g.arc(-7, 0, 6, -1.1, 1.1);
+      g.stroke();
+      g.beginPath();
+      g.arc(7, 0, 6, Math.PI - 1.1, Math.PI + 1.1);
+      g.stroke();
+    } else if (kind === 'basket') {
+      g.strokeStyle = '#3b1d0c';
+      g.beginPath();
+      g.moveTo(-8, 0);
+      g.lineTo(8, 0);
+      g.moveTo(0, -8);
+      g.lineTo(0, 8);
+      g.stroke();
+      g.beginPath();
+      g.arc(-9, 0, 7, -0.9, 0.9);
+      g.stroke();
+      g.beginPath();
+      g.arc(9, 0, 7, Math.PI - 0.9, Math.PI + 0.9);
+      g.stroke();
+    } else if (kind === 'beach') {
+      const cols = ['#e5484d', '#f5c518', '#3d8bfd'];
+      for (let i = 0; i < 6; i++) {
+        if (i % 2) continue;
+        g.fillStyle = cols[(i / 2) % 3]!;
+        g.beginPath();
+        g.moveTo(0, 0);
+        g.arc(0, 0, 9, (i * Math.PI) / 3, ((i + 1) * Math.PI) / 3);
+        g.fill();
+      }
+    } else if (kind === 'planet') {
+      g.fillStyle = '#ff9bd2';
+      g.fillRect(-9, -2, 18, 2.5);
+      g.fillStyle = 'rgba(255,255,255,0.35)';
+      g.fillRect(-9, 2, 18, 1.2);
+    } else if (kind === 'eye') {
+      g.fillStyle = '#3d8bfd';
+      g.beginPath();
+      g.arc(3, 0, 3.4, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#0b0b0b';
+      g.beginPath();
+      g.arc(3.6, 0, 1.6, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = 'rgba(229,72,77,0.5)';
+      g.lineWidth = 0.6;
+      g.beginPath();
+      g.moveTo(-6, -2);
+      g.lineTo(-2, -1);
+      g.moveTo(-6, 3);
+      g.lineTo(-2, 1.5);
+      g.stroke();
+    } else {
+      g.strokeStyle = 'rgba(255,255,255,0.55)';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.arc(0, 0, 4.5, -0.8, 0.8);
+      g.stroke();
+    }
+    g.restore();
+    g.fillStyle = grd;
+    g.globalAlpha = 0.45;
+    g.beginPath();
+    g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    g.fill();
+    g.globalAlpha = 1;
+    g.fillStyle = 'rgba(255,255,255,0.7)';
+    g.beginPath();
+    g.arc(-2.5, -2.8, 1.8, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    void t;
+  };
   build();
 
-  const game: Game & { progress: number; level: number } = {
+  const game: Game & { progress: number; level: number; view: () => { zoom: number; y: number } } = {
+    /** Where the ball is on screen (tests use it): y in view pixels. */
+    view: () => ({ zoom, y: (ball.y + 7 + VH / zoom - WORLD_H) * zoom }),
     width: VW,
     height: VH,
     score: 0,
@@ -144,6 +248,7 @@ export const create: CreateGame = (seed, theme) => {
         jumpBuffer = 0;
         ball.vy = -290;
         coyote = 0;
+        sfx('jump');
         fx.burst(ball.x + 7, ball.y + 14, theme.dark ? '#8a9480' : '#b9c2ad', 5, 50, { g: 120, life: 0.4 });
       }
       const fallSpeed = ball.vy;
@@ -153,11 +258,13 @@ export const create: CreateGame = (seed, theme) => {
         if (r.landedOn && tiles[r.landedOn.ty]![r.landedOn.tx] === 3) {
           ball.vy = -440;
           squash = 1;
+          sfx('power', 0.7);
           shake.kick(2);
           fx.burst(ball.x + 7, ball.y + 14, [P.gold, P.orange], 10, 110, { up: 80 });
         } else if (fallSpeed > 330) {
           ball.vy = -fallSpeed * 0.32;
           squash = 1;
+          sfx('bounce', Math.min(1, fallSpeed / 500));
           fx.burst(ball.x + 7, ball.y + 14, theme.dark ? '#8a9480' : '#b9c2ad', 7, 60, { g: 120, life: 0.4 });
         } else ball.vy = 0;
       }
@@ -172,6 +279,7 @@ export const create: CreateGame = (seed, theme) => {
         if (!ring.taken && Math.hypot(ring.x - (ball.x + 7), ring.y - (ball.y + 7)) < 14) {
           ring.taken = true;
           ringsTaken++;
+          sfx('coin');
           game.score += 50;
           fx.burst(ring.x, ring.y + 4, [P.gold, '#fff3bf'], 14, 100, { shape: 'star' });
           pops.add(ring.x, ring.y - 10, '+50', P.gold, 9);
@@ -179,6 +287,7 @@ export const create: CreateGame = (seed, theme) => {
       for (const c of checkpoints)
         if (!c.on && ball.x > c.x) {
           c.on = true;
+          sfx('turn');
           spawn = { x: c.x, y: c.y };
         }
       if (ball.x > exitX) {
@@ -187,8 +296,14 @@ export const create: CreateGame = (seed, theme) => {
         if (all) pops.add(exitX + 8, groundTop(exitX + 8) - 50, 'ALL RINGS +500', P.gold, 11);
         fx.burst(exitX + 8, groundTop(exitX + 8) - 18, [P.accent, P.violet, P.blue, '#fff'], 40, 160, { shape: 'star', life: 1.2 });
         won = 1.5;
+        sfx('level');
       }
-      cam = clamp(ball.x - VW * 0.38, 0, cols * T - VW);
+      // Zoom out just enough to keep the ball (with a margin) and the ground in view; quick out, gentle back in.
+      const top = Math.min(ball.y - 34, 0);
+      const want = clamp(VH / (WORLD_H - top), 0.55, 1);
+      zoom += (want - zoom) * Math.min(1, dt * (want < zoom ? 16 : 2.2));
+      const viewW = VW / zoom;
+      cam = clamp(ball.x - viewW * 0.38, 0, Math.max(0, cols * T - viewW));
       game.progress = ball.x / exitX;
       game.level = level;
     },
@@ -207,10 +322,17 @@ export const create: CreateGame = (seed, theme) => {
       }
       const so = shake.offset();
       g.save();
-      g.translate(-Math.round(cam) + so.x, 4 + so.y);
+      g.translate(so.x, so.y);
+      g.scale(zoom, zoom);
+      g.translate(-cam, VH / zoom - WORLD_H);
+      if (zoom < 0.999) {
+        // the sky above the level when zoomed out
+        g.fillStyle = theme.dark ? 'rgba(20,32,48,0.6)' : 'rgba(205,232,247,0.6)';
+        g.fillRect(cam, -(VH / zoom), VW / zoom, VH / zoom);
+      }
       const x0 = Math.floor(cam / T);
       for (let ty = 0; ty < ROWS; ty++)
-        for (let tx = x0; tx <= x0 + VW / T + 1; tx++) {
+        for (let tx = x0; tx <= x0 + VW / zoom / T + 1; tx++) {
           const v = tiles[ty]?.[tx];
           if (!v) continue;
           const px = tx * T;
@@ -267,29 +389,7 @@ export const create: CreateGame = (seed, theme) => {
         g.stroke();
       }
       g.restore();
-      if (!(hurt && Math.floor(t * 12) % 2)) {
-        const cx = ball.x + 7;
-        const cy = ball.y + 7;
-        const sq = squash * 0.25;
-        g.fillStyle = P.danger;
-        g.beginPath();
-        g.ellipse(cx, cy + sq * 7, 7 * (1 + sq), 7 * (1 - sq), 0, 0, Math.PI * 2);
-        g.fill();
-        // a rolling stripe so you can see it spin
-        g.save();
-        g.translate(cx, cy + sq * 7);
-        g.rotate(roll);
-        g.strokeStyle = 'rgba(255,255,255,0.55)';
-        g.lineWidth = 1.5;
-        g.beginPath();
-        g.arc(0, 0, 4.5, -0.8, 0.8);
-        g.stroke();
-        g.restore();
-        g.fillStyle = 'rgba(255,255,255,0.6)';
-        g.beginPath();
-        g.arc(cx - 2.5, cy - 2.5, 2, 0, Math.PI * 2);
-        g.fill();
-      }
+      if (!(hurt && Math.floor(t * 12) % 2)) drawBall(g, ball.x + 7, ball.y + 7 + squash * 0.25 * 7, squash * 0.25, roll, t);
       fx.draw(g);
       pops.draw(g);
       g.restore();

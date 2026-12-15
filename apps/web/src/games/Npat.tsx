@@ -4,6 +4,8 @@ import { answersFor, isReal } from './npatWords';
 import type { BoardProps } from './net';
 import { SEAT_COLORS } from './net';
 import { Players, ResultPanel, SeatPicker, useResult } from './TableKit';
+import { sfx } from './audio';
+import { useSkin } from './skins';
 
 /**
  * Name Place Animal Thing. Five rounds; each round every player sends one move: their four answers.
@@ -70,14 +72,18 @@ function replay(seed: number, logs: Answers[][], left: boolean[]) {
 function LetterWheel({ letter, k }: { letter: string; k: number }) {
   const [shown, setShown] = useState(letter);
   const [spinning, setSpinning] = useState(true);
+  const tile = ({ violet: '#8b5cf6', orange: '#fb923c', blue: '#3b82f6' } as Record<string, string>)[useSkin('npat', 'accent')];
   useEffect(() => {
     setSpinning(true);
-    const t = setInterval(() => setShown(LETTERS[Math.floor(Math.random() * LETTERS.length)]!), 60);
-    const s = setTimeout(() => (clearInterval(t), setShown(letter), setSpinning(false)), 1100);
+    const t = setInterval(() => (setShown(LETTERS[Math.floor(Math.random() * LETTERS.length)]!), sfx('tick', 0.4)), 60);
+    const s = setTimeout(() => (clearInterval(t), setShown(letter), setSpinning(false), sfx('level')), 1100);
     return () => (clearInterval(t), clearTimeout(s));
   }, [letter, k]);
   return (
-    <div className={`grid h-24 w-24 place-items-center rounded-[28px] bg-accent text-[56px] font-black text-ink-950 shadow-[0_14px_34px_-14px_var(--accent)] transition-transform duration-300 ${spinning ? 'scale-90' : 'scale-100'}`} style={!spinning ? { animation: 'pop 420ms var(--ease-spring)' } : undefined}>
+    <div
+      className={`grid h-24 w-24 place-items-center rounded-[28px] bg-accent text-[56px] font-black text-ink-950 shadow-[0_14px_34px_-14px_var(--accent)] transition-transform duration-300 ${spinning ? 'scale-90' : 'scale-100'}`}
+      style={{ ...(!spinning ? { animation: 'pop 420ms var(--ease-spring)' } : {}), ...(tile ? { background: tile, color: '#fff', boxShadow: `0 14px 34px -14px ${tile}` } : {}) }}
+    >
       {shown}
     </div>
   );
@@ -119,6 +125,7 @@ export default function Npat({ net, onScore }: BoardProps) {
   const live = !st.done && review === null && now >= started.current.at && !iSent;
   const submit = () => {
     if (iSent || st.done) return;
+    sfx('whoosh');
     net.play(valsRef.current.map((v) => v.trim().slice(0, 40)));
   };
   useEffect(() => {

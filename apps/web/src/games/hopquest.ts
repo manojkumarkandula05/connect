@@ -1,6 +1,8 @@
 import { clamp, particles, popups, rng, roundRect, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { moveBody, overlap } from './platform';
 import { palette } from './palette';
+import { skin } from './skins';
+import { sfx } from './audio';
 
 /** Hop Quest: run and jump across the hills, pop crates for gems, stomp beetles, reach the beacon. */
 export const create: CreateGame = (seed, theme) => {
@@ -119,6 +121,7 @@ export const create: CreateGame = (seed, theme) => {
   };
   const solid = (tx: number, ty: number) => tx < 0 || (ty >= 0 && ty < ROWS && tiles[ty]![tx]! > 0);
   const die = () => {
+    sfx('boom', 0.7);
     fx.burst(hero.x + 5, hero.y + 7, [P.accent, P.danger, '#fff'], 24, 140, { life: 0.8 });
     shake.kick(7);
     navigator.vibrate?.(80);
@@ -145,6 +148,7 @@ export const create: CreateGame = (seed, theme) => {
       if (won > 0) {
         if ((won -= dt) <= 0) {
           level++;
+          sfx('level');
           build();
         }
         return;
@@ -169,6 +173,7 @@ export const create: CreateGame = (seed, theme) => {
       else jumpBuffer = Math.max(0, jumpBuffer - dt);
       if (jumpBuffer > 0 && ground) {
         jumpBuffer = 0;
+        sfx('jump');
         hero.vy = -250;
         jumpHold = 0.22;
         fx.burst(hero.x + 5, hero.y + hero.h, theme.dark ? '#9b8366' : '#d2b48c', 4, 40, { g: 100, life: 0.35 });
@@ -179,6 +184,7 @@ export const create: CreateGame = (seed, theme) => {
       } else jumpHold = 0;
       hero.vy = Math.min(420, hero.vy + 900 * dt);
       const r = moveBody(hero, dt, solid, T);
+      if (r.ground && !wasGround && hero.vy > 250) sfx('land', 0.5);
       if (r.ground && !wasGround && hero.vy > 250) fx.burst(hero.x + 5, hero.y + hero.h, theme.dark ? '#9b8366' : '#d2b48c', 6, 50, { g: 100, life: 0.35 });
       ground = r.ground;
       wasGround = ground;
@@ -188,6 +194,7 @@ export const create: CreateGame = (seed, theme) => {
         if (v === 3) {
           tiles[r.head.ty]![r.head.tx] = 4;
           shake.kick(2);
+          sfx('pop');
           fx.burst(r.head.tx * T + 8, r.head.ty * T, [P.gold, '#fff'], 8, 80, { up: 60 });
           if (starCrates.has(`${r.head.tx},${r.head.ty}`)) star = { x: r.head.tx * T + 2, y: (r.head.ty - 1) * T, vx: 55, vy: -220, w: 12, h: 12 };
           else {
@@ -209,6 +216,7 @@ export const create: CreateGame = (seed, theme) => {
           power = 6;
           game.score += 500;
           pops.add(star.x, star.y - 10, 'STAR POWER!', P.gold, 11);
+          sfx('power');
           fx.burst(star.x + 6, star.y + 6, [P.gold, '#fff', P.pink], 30, 160, { shape: 'star' });
           star = null;
         }
@@ -218,6 +226,7 @@ export const create: CreateGame = (seed, theme) => {
           c.taken = true;
           coinCount++;
           game.score += 20;
+          sfx('coin', 0.6);
           fx.burst(c.x + 3, c.y + 4, [P.gold, '#fff3bf'], 5, 60, { life: 0.4 });
           if (coinCount % 50 === 0) {
             lives++;
@@ -229,6 +238,7 @@ export const create: CreateGame = (seed, theme) => {
         if (!gm.taken && overlap(hero, { x: gm.x, y: gm.y, w: 8, h: 8 })) {
           gm.taken = true;
           game.score += 50;
+          sfx('coin');
           fx.burst(gm.x + 4, gm.y + 4, [P.blue, '#fff'], 8, 70);
         }
       }
@@ -255,6 +265,7 @@ export const create: CreateGame = (seed, theme) => {
         if (overlap(hero, b) && power) {
           b.dead = -1;
           game.score += 200;
+          sfx('hit', 0.6);
           fx.burst(b.x + 6, b.y + 5, ['#8a3d2a', P.gold], 12, 120);
           pops.add(b.x, b.y - 10, '+200', P.gold, 9);
           shake.kick(2);
@@ -264,6 +275,7 @@ export const create: CreateGame = (seed, theme) => {
           // Landing on top squashes it; only a solid touch from the side hurts (the hurt box is a little smaller than the art).
           if (hero.vy > 0 && hero.y + hero.h - b.y < 10) {
             b.dead = 0.4;
+            sfx('bounce');
             hero.vy = -200;
             game.score += 150;
             fx.burst(b.x + 6, b.y + 8, ['#fff', '#8a3d2a'], 8, 70);
@@ -278,6 +290,7 @@ export const create: CreateGame = (seed, theme) => {
       if (hero.x >= beacon) {
         game.score += Math.floor(time) * 5 + 500;
         won = 2;
+        sfx('win');
         fx.burst(beacon + 3, topAt(beacon + 4) - 70, [P.gold, '#fff', P.accent, P.pink], 50, 180, { shape: 'star', life: 1.3 });
       }
       cam = clamp(hero.x - VW * 0.4, 0, cols * T - VW);
@@ -285,9 +298,24 @@ export const create: CreateGame = (seed, theme) => {
       game.level = level;
     },
     draw(g: CanvasRenderingContext2D, t: number) {
-      g.fillStyle = theme.dark ? '#172433' : '#bfe3f7';
+      const wk = skin('hopquest', 'world');
+      const W8 = WORLDS[wk === 'meadow' && theme.dark ? 'dusk' : wk] ?? WORLDS.meadow!;
+      const sky = g.createLinearGradient(0, 0, 0, VH);
+      sky.addColorStop(0, W8.sky[0]);
+      sky.addColorStop(1, W8.sky[1]);
+      g.fillStyle = sky;
       g.fillRect(0, 0, VW, VH);
-      g.fillStyle = theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(255,255,255,0.9)';
+      if (wk === 'night')
+        for (let i = 0; i < 30; i++) {
+          g.fillStyle = `rgba(255,255,255,${0.35 + 0.3 * Math.sin(t * 2 + i)})`;
+          g.fillRect((((i * 61) % VW) - cam * 0.05 + VW * 10) % VW, (i * 37) % 90, 1, 1);
+        }
+      if (wk === 'snow')
+        for (let i = 0; i < 40; i++) {
+          g.fillStyle = 'rgba(255,255,255,0.85)';
+          g.fillRect((((i * 53) % VW) + Math.sin(t + i) * 6 - cam * 0.2 + VW * 10) % VW, (i * 29 + t * 18 * ((i % 3) + 1)) % VH, 1.5, 1.5);
+        }
+      g.fillStyle = W8.cloud;
       for (const c of clouds) {
         const cx = c.x - cam * 0.4;
         if (cx < -60 || cx > VW + 60) continue;
@@ -296,7 +324,7 @@ export const create: CreateGame = (seed, theme) => {
         roundRect(g, cx + 8, c.y - 6, c.w - 16, 10, 5);
         g.fill();
       }
-      g.fillStyle = theme.dark ? 'rgba(80,140,90,0.18)' : 'rgba(90,170,100,0.28)';
+      g.fillStyle = W8.hills;
       for (let i = -1; i < 5; i++) {
         const hx = i * 110 - ((cam * 0.6) % 110);
         g.beginPath();
@@ -315,15 +343,15 @@ export const create: CreateGame = (seed, theme) => {
           const py = ty * T;
           if (v === 1) {
             const top = !tiles[ty - 1]?.[tx];
-            g.fillStyle = theme.dark ? '#5a4632' : '#b98a5a';
+            g.fillStyle = W8.dirt[0];
             g.fillRect(px, py, T, T);
-            g.fillStyle = theme.dark ? '#4c3b2a' : '#a77b4f';
+            g.fillStyle = W8.dirt[1];
             g.fillRect(px + 3, py + 6, 3, 3);
             g.fillRect(px + 10, py + 11, 3, 3);
             if (top) {
-              g.fillStyle = P.accent;
+              g.fillStyle = W8.top[0] || P.accent;
               g.fillRect(px, py, T, 5);
-              g.fillStyle = P.accentDark;
+              g.fillStyle = W8.top[1] || P.accentDark;
               g.fillRect(px, py + 5, T, 1);
             }
           } else if (v === 2) {
@@ -410,29 +438,11 @@ export const create: CreateGame = (seed, theme) => {
       g.beginPath();
       g.arc(beacon + 3, by - 70, 6 + Math.sin(t * 6) * 1.5, 0, Math.PI * 2);
       g.fill();
-      // hero: a round little traveller with a scarf
+      // the hero, in the chosen costume
       if (!(hurt && Math.floor(t * 12) % 2)) {
-        const hx = hero.x;
-        const hy = hero.y;
-        g.fillStyle = theme.dark ? '#f4e6d0' : '#fff3e0';
-        g.beginPath();
-        g.arc(hx + 5.5, hy + 5, 5, 0, Math.PI * 2);
-        g.fill();
-        if (power) {
-          g.shadowColor = ['#ffd43b', '#ff6b9d', '#5ab0ff'][Math.floor(t * 12) % 3]!;
-          g.shadowBlur = 10;
-        }
-        g.fillStyle = power ? ['#ffd43b', '#ff6b9d', '#5ab0ff'][Math.floor(t * 12) % 3]! : P.accent;
-        g.fillRect(hx, hy + 8, 11, 6);
-        g.shadowBlur = 0;
-        g.fillStyle = P.danger;
-        g.fillRect(hx + 1, hy + 8, 9, 2);
-        g.fillRect(hx + (face > 0 ? -3 : 10), hy + 8 + (Math.floor(t * 8) % 2), 4, 2);
-        g.fillStyle = '#222';
-        g.fillRect(hx + 5.5 + face * 2, hy + 4, 1.5, 2);
         const step = ground && Math.abs(hero.vx) > 5 ? Math.floor(t * 12) % 2 : 0;
-        g.fillRect(hx + 2 + step, hy + 13, 3, 1);
-        g.fillRect(hx + 6 - step, hy + 13, 3, 1);
+        const glow = power ? ['#ffd43b', '#ff6b9d', '#5ab0ff'][Math.floor(t * 12) % 3]! : '';
+        drawHero(g, skin('hopquest', 'hero'), hero.x, hero.y, face, step, t, glow, P.accent, P.danger);
       }
       fx.draw(g);
       pops.draw(g);
@@ -447,3 +457,88 @@ export const create: CreateGame = (seed, theme) => {
   };
   return game;
 };
+
+/** World looks: sky, clouds, far hills, dirt and the grass (or sand, snow…) on top. Empty top = the accent colour. */
+const WORLDS: Record<string, { sky: [string, string]; cloud: string; hills: string; dirt: [string, string]; top: [string, string] }> = {
+  meadow: { sky: ['#9fd8f7', '#e3f4fb'], cloud: 'rgba(255,255,255,0.9)', hills: 'rgba(90,170,100,0.28)', dirt: ['#b98a5a', '#a77b4f'], top: ['', ''] },
+  dusk: { sky: ['#101b2a', '#24384d'], cloud: 'rgba(255,255,255,0.07)', hills: 'rgba(80,140,90,0.18)', dirt: ['#5a4632', '#4c3b2a'], top: ['', ''] },
+  desert: { sky: ['#ffd9a0', '#fff1d6'], cloud: 'rgba(255,255,255,0.55)', hills: 'rgba(214,150,80,0.35)', dirt: ['#d99a4e', '#c48740'], top: ['#f2d08a', '#d9b06a'] },
+  snow: { sky: ['#b9d8f2', '#eef6fd'], cloud: 'rgba(255,255,255,0.95)', hills: 'rgba(255,255,255,0.7)', dirt: ['#7d93ab', '#6b8099'], top: ['#ffffff', '#cfe3f5'] },
+  night: { sky: ['#0d1326', '#24305a'], cloud: 'rgba(160,180,255,0.08)', hills: 'rgba(60,80,140,0.35)', dirt: ['#3b2f4a', '#30263d'], top: ['#5a7dd6', '#3f5bb0'] },
+};
+
+/** The hero (about 11 × 14 px) in one of five costumes. */
+function drawHero(g: CanvasRenderingContext2D, kind: string, hx: number, hy: number, face: number, step: number, t: number, glow: string, accent: string, danger: string) {
+  const px = (x: number, y: number, w: number, h: number, c: string) => {
+    g.fillStyle = c;
+    g.fillRect(hx + (face > 0 ? x : 11 - x - w), hy + y, w, h);
+  };
+  if (glow) {
+    g.shadowColor = glow;
+    g.shadowBlur = 10;
+  }
+  const feet = (c: string) => {
+    px(2 + step, 13, 3, 1, c);
+    px(6 - step, 13, 3, 1, c);
+  };
+  switch (kind) {
+    case 'frog':
+      px(1, 3, 9, 10, '#55c157');
+      px(1, 1, 4, 4, '#55c157');
+      px(6, 1, 4, 4, '#55c157');
+      px(2, 2, 2, 2, '#fff');
+      px(7, 2, 2, 2, '#fff');
+      px(3, 2, 1, 1, '#111');
+      px(8, 2, 1, 1, '#111');
+      px(3, 8, 6, 4, '#c9f2b0');
+      px(3, 6, 6, 1, '#2b6e2c');
+      feet('#2b6e2c');
+      break;
+    case 'robot':
+      px(5, 0, 1, 2, '#9aa7b8');
+      px(4, -1, 3, 1, Math.floor(t * 4) % 2 ? '#ff4d4d' : '#ffb3b3');
+      px(1, 2, 9, 6, '#9aa7b8');
+      px(2, 3, 7, 3, '#1d2a3a');
+      px(3, 4, 2, 1, '#19e3ff');
+      px(6, 4, 2, 1, '#19e3ff');
+      px(2, 8, 7, 5, glow || '#6f7d90');
+      px(4, 9, 3, 2, '#f5c518');
+      feet('#3a4452');
+      break;
+    case 'ninja':
+      px(1, 1, 9, 12, '#2b2b33');
+      px(2, 3, 7, 3, '#f1d3b5');
+      px(6, 4, 2, 1, '#111');
+      px(1, 2, 9, 1, danger);
+      px(-3, 2 + (Math.floor(t * 8) % 2), 4, 1, danger);
+      px(2, 9, 7, 1, glow || '#5a5a66');
+      feet('#111');
+      break;
+    case 'bunny':
+      px(2, -4, 2, 6, '#f3e9e2');
+      px(6, -4, 2, 6, '#f3e9e2');
+      px(2, -3, 1, 4, '#f7b6c2');
+      px(7, -3, 1, 4, '#f7b6c2');
+      px(1, 1, 9, 12, '#f3e9e2');
+      px(6, 4, 1, 2, '#222');
+      px(8, 6, 2, 1, '#f7b6c2');
+      px(2, 8, 7, 4, glow || '#e3d6cc');
+      feet('#d9c8bb');
+      break;
+    default: {
+      // fox
+      px(1, 0, 3, 3, '#f0812f');
+      px(7, 0, 3, 3, '#f0812f');
+      px(1, 2, 9, 7, '#f0812f');
+      px(5, 5, 5, 4, '#fff3e0');
+      px(6, 4, 1, 2, '#222');
+      px(10, 6, 1, 1, '#222');
+      px(1, 9, 9, 4, glow || accent);
+      px(2, 9, 7, 2, danger);
+      px(-3, 8 + (Math.floor(t * 8) % 2), 4, 3, '#f0812f');
+      px(-3, 8 + (Math.floor(t * 8) % 2), 2, 2, '#fff3e0');
+      feet('#3b2a1a');
+    }
+  }
+  g.shadowBlur = 0;
+}

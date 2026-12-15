@@ -1,3 +1,5 @@
+import { sfx } from './audio';
+import { skin } from './skins';
 import { clamp, rng, text, type CreateGame, type Game, type Input, type Rng } from './core';
 import { palette } from './palette';
 
@@ -204,6 +206,7 @@ export const create: CreateGame = (seed, theme) => {
       if (door && won <= 0) {
         game.score += 500 + hp * 2;
         won = 1.6;
+        sfx('level');
         message = { text: 'EXIT FOUND', t: 1.6 };
       }
     }
@@ -260,9 +263,10 @@ export const create: CreateGame = (seed, theme) => {
       px = me.x;
       py = me.y;
       if (input.pressed.has('a') && cooldown <= 0) {
-        if (ammo <= 0) message = { text: 'OUT OF AMMO', t: 0.8 };
+        if (ammo <= 0) (message = { text: 'OUT OF AMMO', t: 0.8 }), sfx('error');
         else {
           ammo--;
+          sfx('boom', 0.35);
           cooldown = 0.32;
           muzzle = 0.08;
           shakeT = 0.12;
@@ -283,8 +287,10 @@ export const create: CreateGame = (seed, theme) => {
             best.hp -= R.chance(0.25) ? 2 : 1;
             best.hit = 0.15;
             best.alert = true;
+            sfx('hit', 0.5);
             if (best.hp <= 0) {
               best.dead = true;
+              sfx('capture');
               game.score += 100;
               kills++;
               flashKill = 0.6;
@@ -309,9 +315,11 @@ export const create: CreateGame = (seed, theme) => {
         if (e.cd <= 0 && see && d < 10) {
           e.cd = 1.1 + R.next() * 1.6;
           e.fire = 0.15;
+          sfx('zap', clamp(1 - d / 10, 0.2, 0.7));
           if (R.chance(clamp(0.8 - d * 0.06, 0.15, 0.8))) {
             hp -= Math.round(R.int(5, 12) * (1 + level * 0.08));
             hurt = 0.3;
+            sfx('thud');
             shakeT = 0.25;
             navigator.vibrate?.(40);
           }
@@ -321,6 +329,7 @@ export const create: CreateGame = (seed, theme) => {
         if (!it.taken && Math.hypot(it.x - px, it.y - py) < 0.6) {
           if (it.kind === 'med' && hp >= 100) continue;
           it.taken = true;
+          sfx('coin');
           if (it.kind === 'med') {
             hp = Math.min(100, hp + 30);
             message = { text: '+30 HP', t: 0.7 };
@@ -429,11 +438,24 @@ export const create: CreateGame = (seed, theme) => {
       g.fillRect(W / 2 - 8, by - 4, 16, 10);
       g.fillStyle = '#5a616b';
       g.fillRect(W / 2 - 3, by - 8, 6, 8);
-      g.fillStyle = 'rgba(255,255,255,0.7)';
-      g.fillRect(W / 2 - 4, VIEW / 2, 3, 1);
-      g.fillRect(W / 2 + 2, VIEW / 2, 3, 1);
-      g.fillRect(W / 2, VIEW / 2 - 4, 1, 3);
-      g.fillRect(W / 2, VIEW / 2 + 2, 1, 3);
+      {
+        // crosshair in the chosen style
+        const sightCol = ({ green: '#4ade80', red: '#ef4444', cyan: '#22d3ee', gold: '#f5c518' } as Record<string, string>)[skin('bunker', 'sight')] ?? '#4ade80';
+        g.fillStyle = sightCol;
+        g.strokeStyle = sightCol;
+        if (skin('bunker', 'sight') === 'cyan') {
+          g.lineWidth = 1;
+          g.beginPath();
+          g.arc(W / 2 + 0.5, VIEW / 2 + 0.5, 4, 0, Math.PI * 2);
+          g.stroke();
+        } else {
+          g.fillRect(W / 2 - 5, VIEW / 2, 3, 1);
+          g.fillRect(W / 2 + 3, VIEW / 2, 3, 1);
+          g.fillRect(W / 2, VIEW / 2 - 5, 1, 3);
+          g.fillRect(W / 2, VIEW / 2 + 3, 1, 3);
+        }
+        g.fillRect(W / 2, VIEW / 2, 1, 1);
+      }
       for (const sp of sparks) {
         g.fillStyle = `rgba(255,210,120,${sp.t / 0.3})`;
         g.fillRect(sp.x, sp.y, 2, 2);

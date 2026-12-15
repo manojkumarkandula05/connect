@@ -1,5 +1,7 @@
 import { particles, popups, rng, roundRect, shaker, text, type CreateGame, type Game, type Input, type Rng } from './core';
 import { palette } from './palette';
+import { sfx } from './audio';
+import { skin } from './skins';
 
 /** Glowmaze: clear every dot while four wisps hunt you. Sparks turn the tables. Each level is a new maze. */
 export const COLS = 19;
@@ -174,6 +176,7 @@ export const create: CreateGame = (seed, theme) => {
       const k = `${hero.x},${hero.y}`;
       if (dots.delete(k)) {
         game.score += 10;
+        sfx('tick', 0.25);
         eatenDots++;
         if ((eatenDots === 60 || eatenDots === 140) && !fruit) fruit = { x: 9, y: 15, t: 9, kind: (level - 1) % FRUITS.length };
         while (fruit && !open(fruit.x, fruit.y)) fruit.y--;
@@ -181,12 +184,14 @@ export const create: CreateGame = (seed, theme) => {
       if (fruit && hero.x === fruit.x && hero.y === fruit.y) {
         const pts = 100 * level + 200;
         game.score += pts;
+        sfx('coin');
         fx.burst(cx(fruit.x), cy(fruit.y), [FRUITS[fruit.kind]!, '#fff'], 20, 110, { shape: 'star' });
         pops.add(cx(fruit.x), cy(fruit.y) - 10, `+${pts}`, FRUITS[fruit.kind]!, 10);
         fruit = null;
       }
       if (sparks.delete(k)) {
         game.score += 50;
+        sfx('power');
         shake.kick(3);
         fx.burst(cx(hero.x), cy(hero.y), [P.gold, '#fff'], 18, 120);
         fright = Math.max(3, 7 - level * 0.5);
@@ -224,6 +229,7 @@ export const create: CreateGame = (seed, theme) => {
             chainEat++;
             game.score += 200 * chainEat;
             const wp = pos(w);
+            sfx('capture');
             fx.burst(cx(wp.x), cy(wp.y), ['#6d83f2', '#fff'], 16, 120);
             pops.add(cx(wp.x), cy(wp.y) - 8, `${200 * chainEat}`, '#fff', 10);
             shake.kick(2);
@@ -233,6 +239,7 @@ export const create: CreateGame = (seed, theme) => {
             lives--;
             dying = 0.0001;
             shake.kick(8);
+            sfx('hit');
             navigator.vibrate?.(90);
             const hp = pos(hero);
             fx.burst(cx(hp.x), cy(hp.y), [P.accent, '#fff'], 30, 140, { life: 1 });
@@ -244,6 +251,7 @@ export const create: CreateGame = (seed, theme) => {
         level++;
         game.score += 500;
         pops.add(game.width / 2, game.height / 2, `LEVEL ${level}`, P.gold, 16);
+        sfx('level');
         fx.burst(game.width / 2, game.height / 2, [P.gold, P.accent, '#fff'], 40, 180, { shape: 'star', life: 1.1 });
         R = rng(seed + level * 7919);
         build();
@@ -339,9 +347,10 @@ export const create: CreateGame = (seed, theme) => {
       const hx = h.x * C + C / 2;
       const hy = h.y * C + C / 2;
       const sc = dying ? Math.max(0, 1 - dying) : 1 + Math.sin(t * 14) * 0.06 * (hero.dx || hero.dy ? 1 : 0);
-      g.shadowColor = P.accent;
+      const glowCol = ({ magenta: '#ff2bd6', lime: '#b6ff3b', amber: '#ffb020' } as Record<string, string>)[skin('glowmaze', 'glow')] ?? P.accent;
+      g.shadowColor = glowCol;
       g.shadowBlur = 8 + Math.sin(t * 4) * 3;
-      g.fillStyle = P.accent;
+      g.fillStyle = glowCol;
       roundRect(g, hx - 6 * sc, hy - 6 * sc, 12 * sc, 12 * sc, 4 * sc);
       g.fill();
       g.shadowBlur = 0;

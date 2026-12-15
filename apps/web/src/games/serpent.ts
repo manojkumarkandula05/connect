@@ -1,5 +1,7 @@
 import { particles, popups, rng, roundRect, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { palette } from './palette';
+import { sfx } from './audio';
+import { skin } from './skins';
 
 /** Serpent: eat to grow. Golden fruit is worth more, blue fruit slows time; walls appear as levels go up. */
 export const create: CreateGame = (seed, theme) => {
@@ -84,12 +86,14 @@ export const create: CreateGame = (seed, theme) => {
       acc += dt;
       while (acc >= step && !dead) {
         acc -= step;
+        if (queue.length) sfx('step', 0.4);
         if (queue.length) dir = queue.shift()!;
         const head = snake[0]!;
         const next = { x: head.x + dir.x, y: head.y + dir.y };
         const body = grow > 0 ? snake : snake.slice(0, -1);
         if (next.x < 0 || next.y < 0 || next.x >= COLS || next.y >= ROWS || walls.has(key(next)) || body.some((s) => s.x === next.x && s.y === next.y)) {
           dead = 0.0001;
+          sfx('boom', 0.6);
           shake.kick(8);
           navigator.vibrate?.(80);
           snake.forEach((s, i) => i % 2 === 0 && fx.burst(px(s.x), py(s.y), [P.accent, P.accentDark], 3, 80, { life: 0.7 }));
@@ -106,12 +110,14 @@ export const create: CreateGame = (seed, theme) => {
           game.score += pts;
           grow += 2;
           eaten++;
+          sfx('pop');
           fx.burst(px(food.x), py(food.y), [P.danger, '#ff9b8f', P.accent], 12, 90);
           pops.add(px(food.x), py(food.y) - 10, `+${pts}`, P.ink, 9);
           food = free();
           if (eaten % 5 === 0) gold = { ...free(), t: 6 };
           if (eaten % 7 === 3 && !blue) blue = { ...free(), t: 7 };
           if (eaten % 8 === 0) {
+            sfx('level');
             level++;
             pops.add(W / 2, H / 2, `LEVEL ${level}`, P.accent, 16);
             addWalls();
@@ -121,12 +127,14 @@ export const create: CreateGame = (seed, theme) => {
           const pts = Math.round(50 * level * (0.5 + gold.t / 6));
           game.score += pts;
           grow += 3;
+          sfx('coin');
           fx.burst(px(gold.x), py(gold.y), [P.gold, '#fff3bf'], 22, 130, { shape: 'star' });
           pops.add(px(gold.x), py(gold.y) - 10, `+${pts}`, P.gold, 11);
           gold = null;
         }
         if (blue && next.x === blue.x && next.y === blue.y) {
           slow = 5;
+          sfx('zap', 0.6);
           fx.burst(px(blue.x), py(blue.y), [P.blue, '#bfe0ff'], 18, 110);
           pops.add(px(blue.x), py(blue.y) - 10, 'SLOW-MO', P.blue, 10);
           blue = null;
@@ -189,14 +197,27 @@ export const create: CreateGame = (seed, theme) => {
         });
         g.lineCap = 'round';
         g.lineJoin = 'round';
-        g.strokeStyle = P.accentDark;
+        const sk = SNAKES[skin('serpent', 'skin')] ?? [P.accent, P.accentDark];
+        g.strokeStyle = sk[1]!;
         g.lineWidth = C * 0.82;
         g.beginPath();
         pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
         g.stroke();
-        g.strokeStyle = P.accent;
-        g.lineWidth = C * 0.62;
-        g.stroke();
+        if (sk.length > 2) {
+          // banded skin: each segment its own colour
+          g.lineWidth = C * 0.62;
+          for (let i = 1; i < pts.length; i++) {
+            g.strokeStyle = sk[2 + (i % (sk.length - 2))]!;
+            g.beginPath();
+            g.moveTo(pts[i - 1]!.x, pts[i - 1]!.y);
+            g.lineTo(pts[i]!.x, pts[i]!.y);
+            g.stroke();
+          }
+        } else {
+          g.strokeStyle = sk[0]!;
+          g.lineWidth = C * 0.62;
+          g.stroke();
+        }
         g.strokeStyle = 'rgba(255,255,255,0.22)';
         g.lineWidth = C * 0.16;
         g.beginPath();
@@ -253,3 +274,11 @@ function fruit(g: CanvasRenderingContext2D, x: number, y: number, color: string,
   g.ellipse(x + 2, y - r, 3.2, 1.6, -0.5, 0, Math.PI * 2);
   g.fill();
 }
+
+/** Snake skins: [main, outline, …bands]. Emerald uses the app's accent. */
+const SNAKES: Record<string, string[]> = {
+  coral: ['#ff6b6b', '#b23a48', '#ff6b6b', '#ffd166'],
+  rainbow: ['#ff595e', '#3a2d5c', '#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#6a4c93'],
+  gold: ['#f5c518', '#8a6508', '#f5c518', '#ffe27a'],
+  shadow: ['#3b3f5c', '#14151f', '#3b3f5c', '#8d99ae'],
+};

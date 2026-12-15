@@ -1,3 +1,4 @@
+import { duckMusic, sfx, type Sfx } from './audio';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { idbKV } from '../lib/idb';
 import { games } from '../lib/gameplay';
@@ -77,6 +78,9 @@ export function useResult(net: Net, id: string, done: boolean, winners: number[]
   useEffect(() => {
     if (!done || sent.current) return;
     sent.current = true;
+    sfx(winners.includes(net.me) ? 'win' : 'lose');
+    if (winners.includes(net.me)) setTimeout(() => sfx('cheer', 0.6), 350);
+    duckMusic(true);
     if (winners.includes(net.me)) void idbKV.get<number>(winsKey(id)).then((n) => idbKV.set(winsKey(id), (n ?? 0) + 1));
     if (!net.solo) net.over({ text });
   }, [done]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -155,4 +159,17 @@ export function SeatPicker({ net, max, min = 2 }: { net: Net; max: number; min?:
       ))}
     </div>
   );
+}
+
+/** Plays a sound whenever anyone (you, a friend or a computer player) makes a move. */
+export function useMoveSound(net: Net, sound: Sfx | (() => Sfx | null)) {
+  const total = net.logs.reduce((a, l) => a + l.length, 0);
+  const prev = useRef(total);
+  useEffect(() => {
+    if (total > prev.current) {
+      const s = typeof sound === 'function' ? sound() : sound;
+      if (s) sfx(s);
+    }
+    prev.current = total;
+  }, [total]); // eslint-disable-line react-hooks/exhaustive-deps
 }

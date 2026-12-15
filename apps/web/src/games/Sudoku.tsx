@@ -4,6 +4,8 @@ import { useGames } from '../lib/gameplay';
 /** Sudoku: generated puzzles with exactly one solution; notes, mistakes and a timer. */
 
 import { BASE, generate, peers, type Level } from './sudokuGen';
+import { sfx } from './audio';
+import { useSkin } from './skins';
 
 export default function Sudoku({ seed, running, onScore, onOver }: { seed: number; running: boolean; onScore: (n: number) => void; onOver: (n: number) => void }) {
   const racing = useGames((s) => !!s.open?.s);
@@ -22,7 +24,13 @@ export default function Sudoku({ seed, running, onScore, onOver }: { seed: numbe
   return <Board seed={seed} level={level} running={running} onScore={onScore} onOver={onOver} />;
 }
 
+const SUDOKU_THEMES: Record<string, React.CSSProperties | undefined> = {
+  ink: { background: '#14161a', color: '#a5d8ff', borderColor: '#a5d8ff' },
+  mint: { background: '#e6fcf5', color: '#087f5b', borderColor: '#099268' },
+};
+
 function Board({ seed, level, running, onScore, onOver }: { seed: number; level: Level; running: boolean; onScore: (n: number) => void; onOver: (n: number) => void }) {
+  const theme = useSkin('sudoku', 'theme');
   const { puzzle, solution } = useMemo(() => generate(seed, level), [seed, level]);
   const [grid, setGrid] = useState<number[]>(() => [...puzzle]);
   const [notes, setNotes] = useState<number[]>(() => Array(81).fill(0));
@@ -46,16 +54,19 @@ function Board({ seed, level, running, onScore, onOver }: { seed: number; level:
   const put = (d: number) => {
     if (!running || done || sel < 0 || puzzle[sel]) return;
     if (d === 0) {
+      sfx('tap');
       setGrid((g) => g.map((v, i) => (i === sel ? 0 : v)));
       setNotes((n) => n.map((v, i) => (i === sel ? 0 : v)));
       return;
     }
     if (noteMode) {
+      sfx('draw');
       if (!grid[sel]) setNotes((n) => n.map((v, i) => (i === sel ? v ^ (1 << d) : v)));
       return;
     }
     if (solution[sel] !== d) {
       setWrong(sel);
+      sfx('error');
       setTimeout(() => setWrong(null), 600);
       const m = mistakes + 1;
       setMistakes(m);
@@ -68,6 +79,12 @@ function Board({ seed, level, running, onScore, onOver }: { seed: number; level:
     }
     const next = grid.map((v, i) => (i === sel ? d : v));
     setGrid(next);
+    // a finished row, column or box gets a little chime
+    const r = Math.floor(sel / 9);
+    const c = sel % 9;
+    const b0 = Math.floor(r / 3) * 27 + Math.floor(c / 3) * 3;
+    const units = [Array.from({ length: 9 }, (_, k) => r * 9 + k), Array.from({ length: 9 }, (_, k) => k * 9 + c), Array.from({ length: 9 }, (_, k) => b0 + Math.floor(k / 3) * 9 + (k % 3))];
+    sfx(units.some((u) => u.every((i) => next[i])) ? 'match' : 'place');
     // Remove this digit from notes in the same row, column and box.
     setNotes((n) => n.map((v, i) => (peers[sel]!.includes(i) ? v & ~(1 << d) : i === sel ? 0 : v)));
     if (next.every((v, i) => v === solution[i])) {
@@ -105,7 +122,7 @@ function Board({ seed, level, running, onScore, onOver }: { seed: number; level:
         </span>
         <span>Mistakes {mistakes}/3</span>
       </div>
-      <div className="grid aspect-square w-full grid-cols-9 overflow-hidden rounded-[14px] border-2 border-ink-800 bg-white dark:border-ink-300 dark:bg-ink-900">
+      <div className="grid aspect-square w-full grid-cols-9 overflow-hidden rounded-[14px] border-2 border-ink-800 bg-white dark:border-ink-300 dark:bg-ink-900" style={SUDOKU_THEMES[theme]}>
         {grid.map((v, i) => {
           const r = Math.floor(i / 9);
           const c = i % 9;

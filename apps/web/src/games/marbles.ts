@@ -1,5 +1,7 @@
 import { particles, popups as popupKit, rng, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { palette } from './palette';
+import { sfx } from './audio';
+import { skin } from './skins';
 
 /** Marble Chain: a chain of marbles rolls along a spiral; shoot marbles into it to make groups of three. */
 export const create: CreateGame = (seed, theme) => {
@@ -16,7 +18,13 @@ export const create: CreateGame = (seed, theme) => {
   let recoil = 0;
   const RAD = 8;
   const D = 16;
-  const ALL = [P.danger, P.gold, P.blue, P.accent, P.violet];
+  const BASE = [P.danger, P.gold, P.blue, P.accent, P.violet];
+  const SETS: Record<string, string[]> = {
+    candy: ['#ff8fc7', '#ffe08a', '#8fdcff', '#a8f0b0', '#c9a8ff'],
+    planets: ['#c2703d', '#d9b26f', '#4a7bd1', '#7fb069', '#9b6bc9'],
+  };
+  /** Marble colours in the chosen set. */
+  const ALL = new Proxy(BASE, { get: (tgt, k) => (SETS[skin('marbles', 'set')] ?? tgt)[k as unknown as number] ?? Reflect.get(tgt, k) }) as string[];
   let level = 1;
   let colors = 4;
 
@@ -94,6 +102,7 @@ export const create: CreateGame = (seed, theme) => {
     game.score += pts;
     pops.add(p.x, p.y, combo > 1 ? `+${pts} ×${combo}` : `+${pts}`, combo > 1 ? ALL[c]! : P.ink, combo > 1 ? 13 : 11);
     fx.burst(p.x, p.y, [ALL[c]!, '#fff'], 8 + n * 3, 120 + combo * 30, { life: 0.7 });
+    sfx(combo > 1 ? 'capture' : 'pop', 0.6 + combo * 0.2);
     shake.kick(1.5 + combo * 1.5);
     if (combo > 1) pushBack += 60 * combo;
     navigator.vibrate?.(10 * n);
@@ -117,6 +126,7 @@ export const create: CreateGame = (seed, theme) => {
       if (clearT > 0) {
         if ((clearT -= dt) <= 0) {
           level++;
+          sfx('level');
           game.hud = `Level ${level}`;
           startLevel();
         }
@@ -138,6 +148,7 @@ export const create: CreateGame = (seed, theme) => {
       for (let i = 0; i < chain.length; i++) pos[i] = (pos[i] ?? tail + i * D) + (tail + i * D - pos[i]!) * ease;
       if (head >= LEN) {
         game.over = true;
+        sfx('boom');
         shake.kick(8);
         return;
       }
@@ -146,8 +157,10 @@ export const create: CreateGame = (seed, theme) => {
       if (input.held.has('left')) aim -= dt * 3;
       if (input.held.has('right')) aim += dt * 3;
       const swap = input.pressed.has('b') || (ptr.tapped && (Math.hypot(ptr.x - CX, ptr.y - CY) < 22 || ptr.y > H - 70));
+      if (swap) sfx('flip', 0.5);
       if (swap) [current, nextC] = [nextC, current];
       else if (!shot && (input.pressed.has('a') || input.pressed.has('up') || ptr.tapped)) {
+        sfx('whoosh', 0.5);
         shot = { x: CX + Math.cos(aim) * 20, y: CY + Math.sin(aim) * 20, vx: Math.cos(aim) * 520, vy: Math.sin(aim) * 520, c: current };
         recoil = 1;
         current = nextC;
@@ -174,6 +187,7 @@ export const create: CreateGame = (seed, theme) => {
               if (!present().includes(nextC)) nextC = pickColor();
               if (!chain.length) {
                 game.score += 500 * level;
+                sfx('win');
                 fx.burst(CX, CY, ALL, 60, 220, { shape: 'star', life: 1.2 });
                 clearT = 1.5;
               }

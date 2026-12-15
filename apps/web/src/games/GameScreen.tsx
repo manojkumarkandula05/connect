@@ -8,6 +8,8 @@ import { DEFAULT_KEYS, gameMeta, type Ctl, type GameMeta } from './meta';
 import { resolveColor, type CreateGame, type Game, type Input, type Key, type Theme } from './core';
 import type { BoardProps, Net, Seat } from './net';
 import { IconX } from '../ui/icons';
+import { audioSettings, duckMusic, playMusic, sfx, unlockAudio } from './audio';
+import { SKINS, setSkin, useSkin } from './skins';
 import { Avatar } from '../ui/kit';
 
 const LOADERS: Record<string, () => Promise<{ create: CreateGame }>> = {
@@ -93,32 +95,42 @@ function useViewport() {
   return v;
 }
 
-/** Full screen on phones, in the game's own orientation (locked where the phone allows it). */
+/**
+ * Phones: the game's own orientation, locked where the phone allows it without going full screen
+ * (an installed app). Full screen is only on request (the header button): browsers cover the game with a
+ * "drag from top to exit" banner each time a page goes full screen, so it never happens by itself.
+ */
 function useImmersive(meta: GameMeta | undefined, touch: boolean) {
   useEffect(() => {
     if (!meta || !touch) return;
-    const el = document.documentElement;
-    let entered = false;
-    void (async () => {
-      try {
-        if (!document.fullscreenElement && el.requestFullscreen) {
-          await el.requestFullscreen({ navigationUI: 'hide' });
-          entered = true;
-        }
-        await (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.(meta.orientation);
-      } catch {
-        /* not allowed here (iPhone, desktop): the game turns itself instead */
-      }
-    })();
+    void (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> } | undefined)?.lock?.(meta.orientation).catch(() => undefined);
     return () => {
       try {
-        screen.orientation.unlock?.();
+        screen.orientation?.unlock?.();
       } catch {
         /* nothing to undo */
       }
-      if (entered && document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     };
   }, [meta?.id, touch]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** Which way the phone itself is held: unlike the window's shape, this doesn't flip when the keyboard opens. */
+function heldLandscape(vp: { w: number; h: number }) {
+  const t = typeof screen !== 'undefined' ? screen.orientation?.type : undefined;
+  if (t) return t.startsWith('landscape');
+  const o = (window as unknown as { orientation?: number }).orientation;
+  if (typeof o === 'number') return Math.abs(o) === 90;
+  return vp.w > vp.h;
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  else
+    void document.documentElement
+      .requestFullscreen?.({ navigationUI: 'hide' })
+      .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.(gameMeta(useGames.getState().open?.id ?? '')?.orientation ?? 'portrait'))
+      .catch(() => undefined);
 }
 
 /** Full-screen game: solo, a live race, or a shared table game with friends. */
@@ -145,14 +157,16 @@ export function GameScreen() {
 
   if (!open || !meta) return null;
   // Phones: if the phone is held the other way and couldn't be locked, turn the game a quarter so it fills the screen.
-  const landscapeNow = vp.w > vp.h;
-  const rotate = touch && Math.min(vp.w, vp.h) < 620 && (meta.orientation === 'landscape') !== landscapeNow;
+  const phone = touch && Math.min(screen.width || vp.w, screen.height || vp.h) < 620;
+  const landscapeNow = phone ? heldLandscape(vp) : vp.w > vp.h;
+  const rotate = phone && (meta.orientation === 'landscape') !== landscapeNow;
   const W = rotate ? vp.h : vp.w;
   const H = rotate ? vp.w : vp.h;
-  const layout: 'portrait' | 'landscape' = W > H ? 'landscape' : 'portrait';
+  // On a phone the layout follows the game, not the window: the keyboard shrinking the window mustn't turn it.
+  const layout: 'portrait' | 'landscape' = phone ? meta.orientation : W > H ? 'landscape' : 'portrait';
 
   return createPortal(
-    <div className="fixed inset-0 z-[65] animate-fade overflow-hidden bg-white dark:bg-ink-950" role="dialog" aria-label={meta.name}>
+    <div className="fixed inset-0 z-[65] animate-fade overflow-hidden bg-white dark:bg-ink-950" role="dialog" aria-label={meta.name} onPointerDownCapture={unlockAudio} onKeyDownCapture={unlockAudio}>
       <div
         className="absolute left-0 top-0 flex flex-col"
         style={{
@@ -183,6 +197,12 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
   const [seed, setSeed] = useState(open.seed);
   const [keysOpen, setKeysOpen] = useState(false);
   useEffect(() => void getBest(meta.id).then(setBest), [meta.id, run]);
+  // Each game's own soundtrack, while it's open.
+  useEffect(() => {
+    playMusic(meta.id);
+    return () => playMusic(null);
+  }, [meta.id]);
+  useEffect(() => duckMusic(over), [over]);
 
   // Race: send the score as it changes, at most a little more than once a second.
   const lastSent = useRef(0);
@@ -203,6 +223,7 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
   const onOver = (final: number) => {
     setOver(true);
     setScore(final);
+    if (meta.mode === 'race') sfx(final > best && final > 0 ? 'win' : 'lose');
     if (final > best) {
       setBest(final);
       void idbKV.set(bestKey(meta.id), final);
@@ -244,6 +265,7 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
             Keys
           </button>
         )}
+        <GameMenu meta={meta} touch={touch} compact={compact} />
         {meta.mode === 'race' && (
           <div className="min-w-14 rounded-full bg-accent/15 px-3 py-1.5 text-center text-[13px] font-bold tabular-nums text-[color-mix(in_oklab,var(--accent)_70%,black)] dark:text-accent">{score.toLocaleString()}</div>
         )}
@@ -332,6 +354,93 @@ function Board({ meta, seed, running, touch, rotated, onScore, onOver, onAgain }
 
   if (s && s.phase !== 'playing' && s.phase !== 'done') return null;
   return <Comp key={`${seed}-${seats}`} seed={net.seed} running={running} onScore={onScore} onOver={onOver} net={net} touch={touch} rotated={rotated} />;
+}
+
+/** Header controls: music and sound on/off, the game's personal style, and full screen on phones. */
+function GameMenu({ meta, touch, compact }: { meta: GameMeta; touch: boolean; compact: boolean }) {
+  const [open, setOpen] = useState<null | 'sound' | 'style'>(null);
+  const [a, setA] = useState(audioSettings.get());
+  useEffect(() => audioSettings.subscribe(() => setA(audioSettings.get())), []);
+  const slots = SKINS[meta.id] ?? [];
+  const muted = !a.music && !a.sfx;
+  const sz = compact ? 'h-8 w-8 text-[15px]' : 'h-9 w-9 text-[17px]';
+  return (
+    <>
+      <button className={`grid ${sz} shrink-0 place-items-center rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.07]`} onClick={() => setOpen(open === 'sound' ? null : 'sound')} aria-label="Sound settings" title="Music and sounds">
+        {muted ? '🔇' : a.music ? '🎵' : '🔈'}
+      </button>
+      {slots.length > 0 && (
+        <button className={`grid ${sz} shrink-0 place-items-center rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.07]`} onClick={() => setOpen(open === 'style' ? null : 'style')} aria-label="Customise" title="Customise">
+          🎨
+        </button>
+      )}
+      {touch && (
+        <button className={`grid ${sz} shrink-0 place-items-center rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.07]`} onClick={toggleFullscreen} aria-label="Full screen" title="Full screen">
+          ⛶
+        </button>
+      )}
+      {open && (
+        <div className="fixed inset-0 z-40" onClick={() => setOpen(null)}>
+          <div
+            className="absolute right-2 top-14 max-h-[75%] w-[min(92vw,330px)] animate-pop overflow-y-auto rounded-[22px] bg-white/95 p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.5)] backdrop-blur-xl dark:bg-ink-900/95"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {open === 'sound' ? (
+              <div className="space-y-1">
+                <div className="pb-1 text-[12px] font-semibold uppercase tracking-wider muted">{meta.name}</div>
+                {(
+                  [
+                    ['music', 'Music', 'This game’s own soundtrack'],
+                    ['sfx', 'Sound effects', 'Hits, bounces, wins…'],
+                  ] as const
+                ).map(([k, label, hint]) => (
+                  <button key={k} className="flex w-full items-center gap-3 rounded-[14px] px-2 py-2.5 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.05]" onClick={() => audioSettings.set({ [k]: !a[k] })}>
+                    <span className="flex-1">
+                      <span className="block text-[15px] font-medium">{label}</span>
+                      <span className="block text-[12px] muted">{hint}</span>
+                    </span>
+                    <span className={`relative h-6 w-10 rounded-full transition ${a[k] ? 'bg-accent' : 'bg-black/15 dark:bg-white/15'}`}>
+                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${a[k] ? 'left-[18px]' : 'left-0.5'}`} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {slots.map((slot) => (
+                  <StylePicker key={slot.key} game={meta.id} slot={slot} />
+                ))}
+                <div className="text-[11.5px] muted">Saved on this device. Changes show straight away.</div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function StylePicker({ game, slot }: { game: string; slot: (typeof SKINS)[string][number] }) {
+  const cur = useSkin(game, slot.key);
+  return (
+    <div>
+      <div className="mb-2 text-[12px] font-semibold uppercase tracking-wider muted">{slot.label}</div>
+      <div className="grid grid-cols-3 gap-2">
+        {slot.options.map((op) => (
+          <button
+            key={op.id}
+            onClick={() => (setSkin(game, slot.key, op.id), sfx('tap'))}
+            className={`flex flex-col items-center gap-1.5 rounded-[16px] p-2 text-center transition active:scale-95 ${cur === op.id ? 'bg-accent/15 ring-2 ring-accent' : 'bg-black/[0.04] dark:bg-white/[0.05]'}`}
+          >
+            <span className="grid h-10 w-10 place-items-center overflow-hidden rounded-full text-[22px] shadow-inner" style={{ background: op.swatch.length > 1 ? `linear-gradient(135deg, ${op.swatch.join(', ')})` : op.swatch[0] }}>
+              {op.emoji}
+            </span>
+            <span className="text-[11.5px] font-medium leading-tight">{op.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function Panel({ children }: { children: ReactNode }) {
