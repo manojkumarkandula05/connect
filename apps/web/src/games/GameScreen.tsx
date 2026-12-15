@@ -24,6 +24,8 @@ const LOADERS: Record<string, () => Promise<{ create: CreateGame }>> = {
   flapjump: () => loadChunk(() => import('./flapjump')),
   hoops: () => loadChunk(() => import('./hoops')),
   cuppong: () => loadChunk(() => import('./cuppong')),
+  tugwar: () => loadChunk(() => import('./tugwar')),
+  bumpers: () => loadChunk(() => import('./bumpers')),
 };
 const BOARDS: Record<string, ComponentType<BoardProps>> = {
   sudoku: lazy(() => loadChunk(() => import('./Sudoku'))),

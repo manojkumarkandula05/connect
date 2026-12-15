@@ -157,6 +157,24 @@ export function GameArt({ id, size = 44 }: { id: string; size?: number }) {
         <path {...s} d="M30 36l9-9-3-3-9 9-1 4z" />
       </>
     ),
+    tugwar: (
+      <>
+        <path {...s} d="M4 24c8 2 28 2 36 0" />
+        <circle {...f} cx="9" cy="14" r="3" />
+        <path {...s} d="M9 17l-3 8 3 8M9 22l4 3" />
+        <circle {...f} cx="35" cy="14" r="3" opacity=".6" />
+        <path {...s} d="M35 17l3 8-3 8M35 22l-4 3" />
+        <path {...f} d="M22 24l-3 6h6z" />
+      </>
+    ),
+    bumpers: (
+      <>
+        <ellipse {...s} cx="22" cy="28" rx="18" ry="9" />
+        <circle {...f} cx="16" cy="22" r="5" />
+        <circle {...s} cx="29" cy="21" r="5" />
+        <path {...s} d="M8 12l4 3M36 10l-3 4" />
+      </>
+    ),
     ludo: (
       <>
         <rect {...s} x="6" y="6" width="32" height="32" rx="5" />
