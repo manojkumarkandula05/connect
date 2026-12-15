@@ -408,22 +408,22 @@ function stopMusic() {
 }
 
 /** Starts the game's soundtrack (if music is on); `null` stops it. */
-export function playMusic(id: string | null) {
+export function playMusic(id: string | null): void {
   current = id;
   if (!id || !settings.music) return stopMusic();
   startMusic(id);
 }
 /** Quieter music under a dialog (results, pause). */
-export function duckMusic(on: boolean) {
+export function duckMusic(on: boolean): void {
   if (!ctx || !current || !settings.music) return;
-  musicBus.gain.setTargetAtTime(on ? 0.14 : 0.42, ctx.currentTime, 0.2);
+  void musicBus.gain.setTargetAtTime(on ? 0.14 : 0.42, ctx.currentTime, 0.2);
 }
 
 /* ── effects ──────────────────────────────────────────────── */
 let last: Record<string, number> = {};
 
 /** Plays an effect in the current game's voice. `amount` 0–1 scales loudness (and pitch for some). */
-export function sfx(name: Sfx, amount = 1) {
+export function sfx(name: Sfx, amount = 1): void {
   if (!settings.sfx) return;
   const c = ac();
   if (!c || c.state !== 'running') return;

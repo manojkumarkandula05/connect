@@ -117,6 +117,46 @@ export function GameArt({ id, size = 44 }: { id: string; size?: number }) {
         <rect {...f} x="11" y="11" width="8" height="8" rx="2" opacity=".45" />
       </>
     ),
+    snakes: (
+      <>
+        <path {...s} d="M10 36L30 8M16 38L36 10M14 30l6 3M18 24l6 3M22 18l6 3M26 12l6 3" />
+        <path {...s} strokeWidth={3.5} d="M34 34c-6 0-4-8-10-8s-4 8-12 6" />
+        <circle {...f} cx="35" cy="34" r="2.5" />
+      </>
+    ),
+    carrom: (
+      <>
+        <rect {...s} x="6" y="6" width="32" height="32" rx="3" />
+        <circle {...f} cx="10" cy="10" r="2.5" />
+        <circle {...f} cx="34" cy="10" r="2.5" />
+        <circle {...f} cx="10" cy="34" r="2.5" />
+        <circle {...f} cx="34" cy="34" r="2.5" />
+        <circle {...s} cx="22" cy="20" r="3" />
+        <circle {...f} cx="22" cy="30" r="3.5" opacity=".6" />
+      </>
+    ),
+    cards: (
+      <>
+        <rect {...s} x="8" y="10" width="16" height="24" rx="3" transform="rotate(-12 16 22)" />
+        <rect {...s} x="20" y="9" width="16" height="24" rx="3" transform="rotate(10 28 21)" />
+        <path {...f} d="M26 17l3 4-3 4-3-4z" />
+      </>
+    ),
+    wordchain: (
+      <>
+        <rect {...s} x="4" y="16" width="12" height="12" rx="2.5" />
+        <rect {...f} x="16" y="16" width="12" height="12" rx="2.5" opacity=".55" />
+        <rect {...s} x="28" y="16" width="12" height="12" rx="2.5" />
+        <path {...s} d="M10 12c0-4 24-4 24 0" />
+      </>
+    ),
+    sketch: (
+      <>
+        <rect {...s} x="5" y="7" width="26" height="26" rx="3" />
+        <path {...s} d="M10 26c4-8 8 2 12-6s5 0 5 0" />
+        <path {...s} d="M30 36l9-9-3-3-9 9-1 4z" />
+      </>
+    ),
     ludo: (
       <>
         <rect {...s} x="6" y="6" width="32" height="32" rx="5" />

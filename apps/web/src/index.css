@@ -48,6 +48,9 @@
 /* Strokes stay visible without it; the animation only draws them in. */
 @keyframes draw-from { from { stroke-dashoffset: 100; } }
 @keyframes ring-out { from { transform: scale(0.6); opacity: 0.85; } to { transform: scale(1.6); opacity: 0; } }
+@keyframes dice-hop { 0% { transform: translateY(0) scale(1); } 18% { transform: translateY(-55%) scale(1.08); } 45% { transform: translateY(0) scale(1); } 60% { transform: translateY(-14%); } 75% { transform: translateY(0); } 85% { transform: translateY(-4%); } 100% { transform: translateY(0); } }
+@keyframes card-in { from { transform: translate(var(--from)) rotate(-30deg) scale(0.6); opacity: 0.2; } }
+@keyframes shake-x { 20% { transform: translateX(-8px); } 40% { transform: translateX(7px); } 60% { transform: translateX(-5px); } 80% { transform: translateX(3px); } }
 @keyframes toast-up { 0% { transform: translateY(8px) scale(0.9); opacity: 0; } 15% { transform: none; opacity: 1; } 80% { opacity: 1; } 100% { transform: translateY(-6px); opacity: 0; } }
 @keyframes rise { from { transform: translateY(14px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes drift1 { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(8vw,6vh,0) scale(1.15); } }

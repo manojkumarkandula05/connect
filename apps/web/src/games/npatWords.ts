@@ -115,3 +115,13 @@ export function answersFor(cat: number, letter: string) {
   const l = letter.toLowerCase();
   return (lists[cat] ?? []).filter((w) => squash(w)[0] === l);
 }
+
+/** Word Chain: which list a word is in (0–3), or -1 if it isn't a real name, place, animal or thing. */
+export function realCategory(answer: string) {
+  for (let c = 0; c < 4; c++) if (isReal(c, answer)) return c;
+  return -1;
+}
+/** Every real word starting with a letter, across all four lists. */
+export function wordsStarting(letter: string) {
+  return [0, 1, 2, 3].flatMap((c) => answersFor(c, letter));
+}

@@ -7,7 +7,8 @@ import type { Key } from './core';
 export type GameId =
   | 'hopquest' | 'bunker' | 'rebound' | 'penfight'
   | 'stackfall' | 'serpent' | 'marbles' | 'skyline' | 'glowmaze' | 'flapjump' | 'hoops' | 'cuppong'
-  | 'tictactoe' | 'fourrow' | 'dots' | 'ludo' | 'bingo' | 'memory' | 'npat' | 'sudoku';
+  | 'tictactoe' | 'fourrow' | 'dots' | 'ludo' | 'bingo' | 'memory' | 'npat' | 'sudoku'
+  | 'carrom' | 'snakes' | 'cards' | 'wordchain' | 'sketch' | 'tugwar' | 'bumpers';
 
 /** One on-screen control. */
 export type Ctl =
@@ -91,9 +92,14 @@ export const GAMES: GameMeta[] = [
   { id: 'fourrow', name: 'Four Up', tagline: 'Drop discs, connect four', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 2], solo: 2, width: 0, height: 0, how: 'Drop discs into the columns. Four in a row in any direction wins.' },
   { id: 'dots', name: 'Dots & Boxes', tagline: 'Close a box, take another turn', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 2, width: 0, height: 0, how: 'Draw a line between two dots. Close a box to own it and go again. Most boxes wins.' },
   { id: 'ludo', name: 'Ludo', tagline: 'Race your four tokens home', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 4, width: 0, height: 0, how: 'Roll a six to leave the yard. Land on a rival to send them home. Stars are safe. First to bring all four home wins.' },
+  { id: 'snakes', name: 'Snakes & Ladders', tagline: 'Climb the ladders, dodge the snakes', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 4, width: 0, height: 0, how: 'Roll and move. Ladders take you up, snakes slide you down. A six rolls again. Land exactly on 100 to win.' },
+  { id: 'carrom', name: 'Carrom', tagline: 'Flick the striker, sink your coins', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 2], solo: 2, width: 0, height: 0, mouse: 'Drag along your line to place the striker, then pull back from it and let go', how: 'Slide the striker along your line, pull back and let go. Pocket your coins to shoot again. The red queen is worth 3 but must be covered by one of your coins next. Pocketing the striker costs a coin. First to sink all nine wins.' },
+  { id: 'cards', name: 'Colour Clash', tagline: 'Match colours, play action cards, empty your hand', category: 'table', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 4, width: 0, height: 0, how: 'Play a card that matches the top card by colour or symbol. Skip ⊘ jumps the next player, Turn ⇆ reverses play, +2 and Wild +4 make the next player draw. Wild ✦ picks the colour. Can’t play? Draw one. First to empty their hand wins.' },
   { id: 'bingo', name: 'Bingo', tagline: 'Call numbers, strike five lines', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 6], solo: 3, width: 0, height: 0, how: 'Take turns calling a number from your card. Every card strikes it. First to five full lines shouts BINGO.' },
   { id: 'memory', name: 'Memory Match', tagline: 'Flip two, find the pairs', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 4], solo: 2, width: 0, height: 0, how: 'Flip two cards. A pair is yours and you go again. Most pairs wins.' },
   { id: 'npat', name: 'Name Place Animal Thing', tagline: 'One letter, four answers, beat the clock', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 8], solo: 1, bots: true, width: 0, height: 0, how: 'Write a real name, place, animal and thing starting with the letter. Made-up words don’t count. Unique answers score 10, shared ones 5. Five rounds.' },
+  { id: 'wordchain', name: 'Word Chain', tagline: 'Last letter starts the next word', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 8], solo: 1, bots: true, width: 0, height: 0, how: 'Say a real name, place, animal or thing that starts with the last letter of the word before. 15 seconds a turn, no repeats. Miss and you lose a heart; last one standing wins.' },
+  { id: 'sketch', name: 'Sketch & Guess', tagline: 'Draw the word, guess the doodles', category: 'party', orientation: 'portrait', kind: 'react', mode: 'turn', players: [2, 8], solo: 4, width: 0, height: 0, how: 'Everyone draws once. Guess the others’ drawings fast for more points; the artist scores for every right guess. Letters appear as the clock runs down.' },
   { id: 'sudoku', name: 'Sudoku', tagline: 'Classic 9 × 9 number puzzle', category: 'puzzle', orientation: 'portrait', kind: 'react', mode: 'race', players: [2, 8], solo: 1, width: 0, height: 0, typical: 1500, typicalTime: [240, 600], how: 'Fill every row, column and box with 1–9. Same puzzle for everyone in a race.' },
 ];
 

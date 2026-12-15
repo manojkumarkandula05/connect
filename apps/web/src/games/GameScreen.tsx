@@ -35,6 +35,11 @@ const BOARDS: Record<string, ComponentType<BoardProps>> = {
   memory: lazy(() => loadChunk(() => import('./Memory'))),
   npat: lazy(() => loadChunk(() => import('./Npat'))),
   penfight: lazy(() => loadChunk(() => import('./PenFight'))),
+  snakes: lazy(() => loadChunk(() => import('./Snakes'))),
+  carrom: lazy(() => loadChunk(() => import('./Carrom'))),
+  cards: lazy(() => loadChunk(() => import('./Cards'))),
+  wordchain: lazy(() => loadChunk(() => import('./WordChain'))),
+  sketch: lazy(() => loadChunk(() => import('./Sketch'))),
 };
 
 
@@ -202,7 +207,7 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
     playMusic(meta.id);
     return () => playMusic(null);
   }, [meta.id]);
-  useEffect(() => duckMusic(over), [over]);
+  useEffect(() => void duckMusic(over), [over]);
 
   // Race: send the score as it changes, at most a little more than once a second.
   const lastSent = useRef(0);
