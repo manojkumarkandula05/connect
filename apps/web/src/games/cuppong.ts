@@ -1,3 +1,4 @@
+import { bounceFlat, fly, ringContact } from './physics';
 import { particles, popups, rng, roundRect, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { sfx } from './audio';
 import { skin } from './skins';
@@ -59,8 +60,8 @@ export const create: CreateGame = (seed, theme, size) => {
   const confetti: { x: number; y: number; vx: number; vy: number; c: string; r: number; vr: number }[] = [];
   const CUP = () => CUPS[skin('cuppong', 'cups')] ?? CUPS.red!;
   const TAB = () => TABLES[skin('cuppong', 'table')] ?? TABLES.wood!;
-  type Ball = { x: number; y: number; z: number; vx: number; vy: number; vz: number; state: 'ready' | 'flying' | 'done'; age: number; prevY: number; bounces: number; hit: boolean };
-  const newBall = (): Ball => ({ x: R.int(-30, 30), y: 44, z: 0, vx: 0, vy: 0, vz: 0, state: 'ready', age: 0, prevY: 44, bounces: 0, hit: false });
+  type Ball = { x: number; y: number; z: number; vx: number; vy: number; vz: number; spin: number; side: number; state: 'ready' | 'flying' | 'done'; age: number; prevY: number; bounces: number; hit: boolean };
+  const newBall = (): Ball => ({ x: R.int(-30, 30), y: 44, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, side: 0, state: 'ready', age: 0, prevY: 44, bounces: 0, hit: false });
   let ball = newBall();
   const trail: { x: number; y: number; z: number }[] = [];
   const live = () => cups.filter((c) => !c.sunk);
@@ -90,8 +91,14 @@ export const create: CreateGame = (seed, theme, size) => {
       zT += (best.z - zT) * 0.5;
     }
     ball.vz = zT / T;
-    ball.vy = (CUP_H + 4 - ball.y) / T + (G * T) / 2;
-    ball.vx = (xT - ball.x) / T;
+    // a flick of the wrist: backspin, and a little sidespin from a slanted swipe. Both bend the flight
+    // (physics.fly), so the throw allows for it and still arrives where it was aimed, on a curve.
+    ball.spin = -6 - raw * 4;
+    ball.side = Math.max(-3, Math.min(3, (a - a0) * 6));
+    const lift = -ball.spin * 0.5 * Math.abs(ball.vz) * 0.01;
+    const swerve = ball.side * 0.5 * Math.abs(ball.vz) * 0.01;
+    ball.vy = (CUP_H + 4 - ball.y) / T + ((G - lift) * T) / 2;
+    ball.vx = (xT - ball.x) / T - (swerve * T) / 2;
     ball.state = 'flying';
     balls--;
     sfx('whoosh', 0.6);
@@ -451,10 +458,7 @@ export const create: CreateGame = (seed, theme, size) => {
   function physics(dt: number) {
     if (ball.state !== 'flying') return;
     ball.prevY = ball.y;
-    ball.vy -= G * dt;
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
-    ball.z += ball.vz * dt;
+    fly(ball, dt, G, 0.5);
     for (const c of cups) {
       if (c.sunk) continue;
       const dx = ball.x - c.x;
@@ -482,45 +486,27 @@ export const create: CreateGame = (seed, theme, size) => {
         return;
       }
       // rim ring
-      const px = c.x + (dx / dh) * CUP_R;
-      const pz = c.z + (dz / dh) * CUP_R;
-      const nx = ball.x - px;
-      const ny = ball.y - CUP_H;
-      const nz = ball.z - pz;
-      const d = Math.hypot(nx, ny, nz);
-      if (d < BALL + 1.5) {
-        const ux = nx / d, uy = ny / d, uz = nz / d;
-        const vn = ball.vx * ux + ball.vy * uy + ball.vz * uz;
-        if (vn < 0) {
-          ball.vx -= 1.5 * vn * ux;
-          ball.vy -= 1.5 * vn * uy;
-          ball.vz -= 1.5 * vn * uz;
-          c.wobble = 1;
-          if (vn < -60) sfx('rim', Math.min(0.8, -vn / 400));
-        }
-        ball.x = px + ux * (BALL + 1.5);
-        ball.y = CUP_H + uy * (BALL + 1.5);
-        ball.z = pz + uz * (BALL + 1.5);
-      } else if (ball.y < CUP_H && ball.y > 0 && dh < CUP_R + BALL && dh > CUP_R - BALL) {
+      const vn = ringContact(ball, c.x, CUP_H, c.z, CUP_R, BALL + 1.5, 0.5);
+      if (vn < 0) {
+        c.wobble = 1;
+        if (vn < -60) sfx('rim', Math.min(0.8, -vn / 400));
+      } else if (vn === 0 && ball.y < CUP_H && ball.y > 0 && dh < CUP_R + BALL && dh > CUP_R - BALL) {
         // the cup's side
-        const vn = (ball.vx * dx + ball.vz * dz) / dh;
-        if (vn < 0) {
-          ball.vx -= (1.6 * vn * dx) / dh;
-          ball.vz -= (1.6 * vn * dz) / dh;
+        const vs = (ball.vx * dx + ball.vz * dz) / dh;
+        if (vs < 0) {
+          ball.vx -= (1.6 * vs * dx) / dh;
+          ball.vz -= (1.6 * vs * dz) / dh;
           c.wobble = 1;
-          if (vn < -60) sfx('tap', 0.6);
+          if (vs < -60) sfx('tap', 0.6);
         }
         ball.x = c.x + (dx / dh) * (CUP_R + BALL);
         ball.z = c.z + (dz / dh) * (CUP_R + BALL);
       }
     }
     // table bounce
-    if (ball.y < BALL && Math.abs(ball.x) < TABLE_W && ball.z > 0 && ball.z < TABLE_Z) {
-      ball.y = BALL;
-      if (ball.vy < -120) sfx('bounce', Math.min(0.9, -ball.vy / 700));
-      ball.vy = Math.abs(ball.vy) * 0.62;
-      ball.vx *= 0.9;
-      ball.vz *= 0.9;
+    const imp = Math.abs(ball.x) < TABLE_W && ball.z > 0 && ball.z < TABLE_Z ? bounceFlat(ball, 0, BALL, 0.62, 0.35) : 0;
+    if (imp) {
+      if (imp > 120) sfx('bounce', Math.min(0.9, imp / 700));
       ball.bounces++;
       if (ball.vy < 90) ball.state = 'done';
     }

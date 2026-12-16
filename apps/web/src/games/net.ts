@@ -35,6 +35,8 @@ export interface Net<M = unknown> {
   opts: Record<string, number>;
   /** Pass and play: friends share this device, and `me` follows whoever's turn it is. */
   hotseat?: boolean;
+  /** Online: the game session's id (real-time games open their live link with it). */
+  session?: string;
   /** Games report whose turn it is (pass and play hands the device to them). */
   onTurn?: (seat: number) => void;
 }

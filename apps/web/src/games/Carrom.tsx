@@ -1,3 +1,4 @@
+import { collide, slide } from './physics';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardProps } from './net';
 import { SEAT_COLORS } from './net';
@@ -55,18 +56,8 @@ function simulate(coins: Body[], shot: Shot, seat: number, frame?: (bodies: Body
     let moving = false;
     for (const b of bodies) {
       if (!b.on) continue;
-      const v = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
-      if (v < 0.004) {
-        b.vx = 0;
-        b.vy = 0;
-        continue;
-      }
+      if (!slide(b, DT, FRICTION)) continue;
       moving = true;
-      const nv = Math.max(0, v - FRICTION * DT);
-      b.vx *= nv / v;
-      b.vy *= nv / v;
-      b.x += b.vx * DT;
-      b.y += b.vy * DT;
       // cushions
       if (b.x < b.r) ((b.x = b.r), (b.vx = -b.vx * 0.72), hits.wall++);
       if (b.x > 1 - b.r) ((b.x = 1 - b.r), (b.vx = -b.vx * 0.72), hits.wall++);
@@ -89,27 +80,7 @@ function simulate(coins: Body[], shot: Shot, seat: number, frame?: (bodies: Body
       for (let j = i + 1; j < bodies.length; j++) {
         const c = bodies[j]!;
         if (!c.on) continue;
-        const dx = c.x - a.x;
-        const dy = c.y - a.y;
-        const rr = a.r + c.r;
-        const d2 = dx * dx + dy * dy;
-        if (d2 >= rr * rr || d2 === 0) continue;
-        const d = Math.sqrt(d2);
-        const nx = dx / d;
-        const ny = dy / d;
-        const rel = (a.vx - c.vx) * nx + (a.vy - c.vy) * ny;
-        const overlap = rr - d;
-        const tm = a.m + c.m;
-        a.x -= nx * overlap * (c.m / tm);
-        a.y -= ny * overlap * (c.m / tm);
-        c.x += nx * overlap * (a.m / tm);
-        c.y += ny * overlap * (a.m / tm);
-        if (rel <= 0) continue;
-        const imp = ((1 + 0.9) * rel) / tm;
-        a.vx -= imp * c.m * nx;
-        a.vy -= imp * c.m * ny;
-        c.vx += imp * a.m * nx;
-        c.vy += imp * a.m * ny;
+        if (!collide(a, c, 0.9)) continue;
         hits.coin++;
       }
     }

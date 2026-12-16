@@ -153,14 +153,18 @@ export const ContentSchema = z.discriminatedUnion('t', [
     id: z.string().uuid(),
     session: z.string().uuid(),
     game: z.string().regex(/^[a-z0-9-]{1,32}$/),
-    action: z.enum(['invite', 'join', 'decline', 'start', 'score', 'finish', 'leave', 'move']),
+    action: z.enum(['invite', 'join', 'decline', 'start', 'score', 'finish', 'leave', 'move', 'signal']),
     seed: z.number().int().nonnegative().optional(),
     score: z.number().int().nonnegative().max(1e9).optional(),
     /** Set when the game is played in a group chat. */
     groupId: z.string().uuid().optional(),
     /** The 1:1 chat it belongs to (so the sender's other devices file it correctly). */
     conversationWith: z.string().uuid().optional(),
-    /** Game-specific JSON: the player list on 'start', the moves played on 'move'. */
+    /**
+     * Game-specific JSON: the player list on 'start', the moves played on 'move'. 'signal' carries a live
+     * game's WebRTC offer/answer between two players (so the data channel's keys are agreed end to end),
+     * or, while a direct channel can't be opened, the live game state itself.
+     */
     data: z.string().max(48_000).optional(),
     sentAt: z.number(),
   }),

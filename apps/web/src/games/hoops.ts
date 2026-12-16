@@ -1,3 +1,4 @@
+import { bounceFlat, fly, ringContact, wallZ } from './physics';
 import { particles, popups, rng, roundRect, shaker, text, type CreateGame, type Game, type Input } from './core';
 import { sfx } from './audio';
 import { skin } from './skins';
@@ -51,8 +52,8 @@ export const create: CreateGame = (seed, theme, size) => {
   const trail: { x: number; y: number; z: number }[] = [];
   const bulbs: { x: number; y: number; t: number }[] = [];
   const C = () => COURTS[skin('hoops', 'court')] ?? COURTS.arena!;
-  type Ball = { x: number; y: number; z: number; vx: number; vy: number; vz: number; spin: number; state: 'ready' | 'flying' | 'done'; rim: boolean; scored: boolean; age: number; prevY: number };
-  const newBall = (): Ball => ({ x: R.int(-50, 50), y: BALL + 6, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, state: 'ready', rim: false, scored: false, age: 0, prevY: 0 });
+  type Ball = { x: number; y: number; z: number; vx: number; vy: number; vz: number; spin: number; rot: number; state: 'ready' | 'flying' | 'done'; rim: boolean; scored: boolean; age: number; prevY: number };
+  const newBall = (): Ball => ({ x: R.int(-50, 50), y: BALL + 6, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, rot: 0, state: 'ready', rim: false, scored: false, age: 0, prevY: 0 });
   let ball = newBall();
   const crowd = Array.from({ length: 90 }, () => ({ x: R.next(), y: R.next(), c: R.pick(['#ef5a4c', '#4c9be8', '#f2b33d', '#9a7cf0', '#4cbb4f', '#eee']) }));
   const onFire = () => streak >= 3;
@@ -70,9 +71,11 @@ export const create: CreateGame = (seed, theme, size) => {
     const a = Math.atan2(dx, -dy);
     const xT = hoopX + assist((a - a0) * 320, 46, 0.3);
     ball.vz = (ZH * p) / T;
-    ball.vy = (YH - ball.y) / T + (G * T) / 2 + (p - 1) * 160;
-    ball.vx = (xT - ball.x) / T;
     ball.spin = -8 - p * 4;
+    // backspin lifts the ball a little in flight (see physics.fly); aim for the gravity that is left
+    const lift = -ball.spin * 0.6 * Math.abs(ball.vz) * 0.01;
+    ball.vy = (YH - ball.y) / T + ((G - lift) * T) / 2 + (p - 1) * 160;
+    ball.vx = (xT - ball.x) / T;
     ball.state = 'flying';
     trail.length = 0;
     sfx('whoosh', 0.7);
@@ -446,7 +449,7 @@ export const create: CreateGame = (seed, theme, size) => {
     g.beginPath();
     g.arc(0, 0, r, 0, Math.PI * 2);
     g.clip();
-    g.rotate(ball.spin * ball.age + (ball.state === 'ready' ? Math.sin(now * 2) * 0.2 : 0));
+    g.rotate(ball.rot + (ball.state === 'ready' ? Math.sin(now * 2) * 0.2 : 0));
     if (look === 'retro') {
       // red, white and blue panels
       g.fillStyle = '#e5484d';
@@ -477,39 +480,17 @@ export const create: CreateGame = (seed, theme, size) => {
   function physics(dt: number) {
     if (ball.state !== 'flying') return;
     ball.prevY = ball.y;
-    ball.vy -= G * dt;
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
-    ball.z += ball.vz * dt;
-    // rim: closest point on the ring
-    const dx = ball.x - hoopX;
-    const dz = ball.z - ZH;
-    const dh = Math.hypot(dx, dz) || 0.0001;
-    const px = hoopX + (dx / dh) * RIM;
-    const pz = ZH + (dz / dh) * RIM;
-    const nx = ball.x - px;
-    const ny = ball.y - YH;
-    const nz = ball.z - pz;
-    const d = Math.hypot(nx, ny, nz);
-    if (d < BALL + 2) {
-      const ux = nx / d, uy = ny / d, uz = nz / d;
-      const vn = ball.vx * ux + ball.vy * uy + ball.vz * uz;
-      if (vn < 0) {
-        ball.vx -= 1.55 * vn * ux;
-        ball.vy -= 1.55 * vn * uy;
-        ball.vz -= 1.55 * vn * uz;
-        if (!ball.rim) shake.kick(2);
-        if (vn < -80) sfx('rim', Math.min(1, -vn / 500));
-        ball.rim = true;
-      }
-      ball.x = px + ux * (BALL + 2);
-      ball.y = YH + uy * (BALL + 2);
-      ball.z = pz + uz * (BALL + 2);
+    fly(ball, dt, G, 0.6);
+    ball.rot += ball.spin * dt;
+    // rim (shared ring contact: restitution, and backspin softens the bounce)
+    const vn = ringContact(ball, hoopX, YH, ZH, RIM, BALL + 2, 0.55);
+    if (vn < 0) {
+      if (!ball.rim) shake.kick(2);
+      if (vn < -80) sfx('rim', Math.min(1, -vn / 500));
+      ball.rim = true;
     }
     // backboard
-    if (ball.vz > 0 && ball.z + BALL > BOARD_Z && ball.z < BOARD_Z + 12 && Math.abs(ball.x - hoopX) < 80 && ball.y > YH - 26 && ball.y < YH + 104) {
-      ball.z = BOARD_Z - BALL;
-      ball.vz = -ball.vz * 0.55;
+    if (ball.z < BOARD_Z + 12 && Math.abs(ball.x - hoopX) < 80 && ball.y > YH - 26 && ball.y < YH + 104 && wallZ(ball, BOARD_Z, BALL, 0.55)) {
       ball.rim = true;
       shake.kick(3);
       sfx('thud', 0.8);
@@ -540,12 +521,9 @@ export const create: CreateGame = (seed, theme, size) => {
       ball.vz *= 0.3;
     }
     // floor
-    if (ball.y < BALL) {
-      ball.y = BALL;
-      if (ball.vy < -150) sfx('bounce', Math.min(1, -ball.vy / 900));
-      ball.vy = Math.abs(ball.vy) * 0.55;
-      ball.vx *= 0.8;
-      ball.vz *= 0.8;
+    const imp = bounceFlat(ball, 0, BALL, 0.55, 0.5);
+    if (imp) {
+      if (imp > 150) sfx('bounce', Math.min(1, imp / 900));
       if (ball.vy < 120) ball.state = 'done';
     }
     if (ball.z > BOARD_Z + 200 || ball.z < -200 || Math.abs(ball.x) > 900) ball.state = 'done';

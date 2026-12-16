@@ -62,6 +62,13 @@ export function GameArt({ id, size = 44 }: { id: string; size?: number }) {
         <rect {...f} x="20" y="28" width="6" height="6" rx="1.5" />
       </>
     ),
+    ridgeline: (
+      <>
+        <path {...s} d="M4 34l10-12 7 7 9-13 10 18" />
+        <circle {...s} cx="30" cy="12" r="6" />
+        <path {...s} d="M30 3v4M30 17v4M21 12h4M35 12h4" />
+      </>
+    ),
     penfight: (
       <>
         <path {...s} strokeWidth={3.2} d="M7 30L25 12" />

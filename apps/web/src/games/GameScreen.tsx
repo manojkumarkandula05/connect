@@ -9,7 +9,7 @@ import { resolveColor, type CreateGame, type Game, type Input, type Key, type Th
 import type { BoardProps, Net, Seat } from './net';
 import { IconX } from '../ui/icons';
 import { audioSettings, duckMusic, playMusic, sfx, unlockAudio } from './audio';
-import { SKINS, setSkin, useSkin } from './skins';
+import { SKINS, setSkin, useSkin, locked } from './skins';
 import { Avatar } from '../ui/kit';
 import { Setup, defaultOpts, type SetupCfg } from './Setup';
 
@@ -38,6 +38,7 @@ const BOARDS: Record<string, ComponentType<BoardProps>> = {
   memory: lazy(() => loadChunk(() => import('./Memory'))),
   npat: lazy(() => loadChunk(() => import('./Npat'))),
   penfight: lazy(() => loadChunk(() => import('./PenFight'))),
+  ridgeline: lazy(() => loadChunk(() => import('./Ridgeline'))),
   snakes: lazy(() => loadChunk(() => import('./Snakes'))),
   carrom: lazy(() => loadChunk(() => import('./Carrom'))),
   cards: lazy(() => loadChunk(() => import('./Cards'))),
@@ -368,6 +369,7 @@ function Board({ meta, cfg, seed, running, touch, rotated, onScore, onOver, onAg
       solo: false,
       drivesBots: botDriver(s) === s.me,
       opts: { ...defaultOpts(meta), ...s.opts },
+      session: s.session,
       play: (m) => games.move(m),
       bot: (seat, m) => games.botMove(s.players[seat]!, m),
       over: (r) => games.over(r.text),
@@ -456,22 +458,28 @@ function GameMenu({ meta, touch, compact }: { meta: GameMeta; touch: boolean; co
 
 function StylePicker({ game, slot }: { game: string; slot: (typeof SKINS)[string][number] }) {
   const cur = useSkin(game, slot.key);
+  useSkin(game, '__won'); // re-render when something is won
   return (
     <div>
       <div className="mb-2 text-[12px] font-semibold uppercase tracking-wider muted">{slot.label}</div>
       <div className="grid grid-cols-3 gap-2">
-        {slot.options.map((op) => (
-          <button
-            key={op.id}
-            onClick={() => (setSkin(game, slot.key, op.id), sfx('tap'))}
-            className={`flex flex-col items-center gap-1.5 rounded-[16px] p-2 text-center transition active:scale-95 ${cur === op.id ? 'bg-accent/15 ring-2 ring-accent' : 'bg-black/[0.04] dark:bg-white/[0.05]'}`}
-          >
-            <span className="grid h-10 w-10 place-items-center overflow-hidden rounded-full text-[22px] shadow-inner" style={{ background: op.swatch.length > 1 ? `linear-gradient(135deg, ${op.swatch.join(', ')})` : op.swatch[0] }}>
-              {op.emoji}
-            </span>
-            <span className="text-[11.5px] font-medium leading-tight">{op.label}</span>
-          </button>
-        ))}
+        {slot.options.map((op) => {
+          const shut = locked(game, slot.key, op.id);
+          return (
+            <button
+              key={op.id}
+              onClick={() => (shut ? sfx('error') : (setSkin(game, slot.key, op.id), sfx('tap')))}
+              title={shut ? 'Win it in a match: the winner keeps the loser’s' : undefined}
+              className={`relative flex flex-col items-center gap-1.5 rounded-[16px] p-2 text-center transition active:scale-95 ${cur === op.id ? 'bg-accent/15 ring-2 ring-accent' : 'bg-black/[0.04] dark:bg-white/[0.05]'} ${shut ? 'opacity-55' : ''}`}
+            >
+              <span className={`grid h-10 w-10 place-items-center overflow-hidden rounded-full text-[22px] shadow-inner ${shut ? 'grayscale' : ''}`} style={{ background: op.swatch.length > 1 ? `linear-gradient(135deg, ${op.swatch.join(', ')})` : op.swatch[0] }}>
+                {shut ? '🔒' : op.emoji}
+              </span>
+              <span className="text-[11.5px] font-medium leading-tight">{op.label}</span>
+              {shut && <span className="text-[10px] leading-tight muted">Win it</span>}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

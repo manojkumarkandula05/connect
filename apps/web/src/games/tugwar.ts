@@ -75,10 +75,20 @@ export const create: CreateGame = (seed, theme, size) => {
   };
   const arena = () => ARENAS[skin('tugwar', 'arena')] ?? ARENAS.mud!;
 
-  // Rope points for the slack middle between the two front pullers' hands (see updateRope).
-  const N = 22;
-  const rope = Array.from({ length: N }, (_, i) => ({ x: W / 2 - 44 + (i * 88) / (N - 1), y: GROUND - 18 }));
+  // The rope: one Verlet chain from the tail behind my anchor to the tail behind theirs, held in every
+  // puller's hands (see updateRope). Gravity sags it, tension pulls it straight, the tails drape on the ground.
+  const N = 64;
+  const ROPE_L = 2 * (50 + (PULLERS - 1) * 24) + 60; // full length, in pixels
+  const rope = Array.from({ length: N }, (_, i) => {
+    const x = W / 2 - ROPE_L / 2 + (i * ROPE_L) / (N - 1);
+    return { x, y: GROUND - 14, px: x, py: GROUND - 14 };
+  });
   let tension = 0.5;
+  let braid = 0; // how far the rope has slid, to scroll its braid
+  // live strength of each team (smoothed pulls per second), for the HUD
+  let myPow = 0;
+  let rivalPow = 0;
+  const sweat: { x: number; y: number; vy: number; life: number }[] = [];
 
   // Crowd: a row of fans that bounce harder when things get close.
   const crowd = Array.from({ length: 46 }, (_, i) => ({ x: (i / 45) * (W + 80) - 40, h: 10 + R.next() * 8, ph: R.next() * 6, side: i < 23 ? 0 : 1, flag: R.chance(0.25) }));
@@ -151,6 +161,20 @@ export const create: CreateGame = (seed, theme, size) => {
       rivalLean += (rivalForce - rivalLean) * Math.min(1, dt * 6);
 
       updateRope(dt);
+      myPow *= 1 - Math.min(1, dt * 1.6);
+      rivalPow *= 1 - Math.min(1, dt * 1.6);
+      // sweat flies off a tired team
+      if (phase === 'pull' && stamina < 0.35 && Math.random() < dt * 6) {
+        const p = pullerAt(-1, Math.floor(Math.random() * PULLERS));
+        sweat.push({ x: p.x, y: p.y - 26, vy: -30, life: 0.6 });
+      }
+      for (let i = sweat.length - 1; i >= 0; i--) {
+        const d = sweat[i]!;
+        d.vy += 160 * dt;
+        d.y += d.vy * dt;
+        d.x -= 12 * dt;
+        if ((d.life -= dt) <= 0) sweat.splice(i, 1);
+      }
       for (let i = marks.length - 1; i >= 0; i--) if ((marks[i]!.life -= dt * 0.25) <= 0) marks.splice(i, 1);
       game.hud = `Level ${level} · ${RIVALS[(level - 1) % RIVALS.length]} · ${rounds[0]}–${rounds[1]}`;
     },
@@ -250,39 +274,22 @@ export const create: CreateGame = (seed, theme, size) => {
       g.globalAlpha = 1;
 
       // teams
-      const fx0 = W / 2 + offset * MARK;
-      const team = (side: -1 | 1, col: { color: string; dark: string; mascot: string }, lean: number) => {
+      const team = (side: -1 | 1, col: { color: string; dark: string; mascot: string }) => {
         for (let i = PULLERS - 1; i >= 0; i--) {
-          const x = fx0 + side * (50 + i * 24);
-          let y = GROUND + 4;
-          let fall = 0;
-          // the loser's front puller tumbles into the pit
-          const losing = (phase === 'won' && side === 1) || (phase === 'lost' && side === -1);
-          if (losing && i === 0) {
-            fall = Math.min(1, phaseT / 1.2);
-            y += fall * 14;
-          }
-          drawPuller(g, x, y, side, col, lean, t * 9 + i * 1.3, fall, roar > 0 && side === -1);
+          const p = pullerAt(side, i);
+          drawPuller(g, p.x, p.y, side, col, p.lean, t * 9 + i * 1.3, p.fall, roar > 0 && side === -1, p.hand);
         }
       };
-      team(-1, me, myLean);
-      team(1, riv, rivalLean);
-      // rope: behind the teams to their back hands, then the slack chain in the middle
-      g.strokeStyle = '#c9a26b';
-      g.lineWidth = 2.6;
-      g.lineCap = 'round';
-      const handY = (lean: number) => GROUND - 18 + lean * 3;
-      g.beginPath();
-      g.moveTo(fx0 - (50 + (PULLERS - 1) * 24) - 10, handY(myLean) + 1);
-      g.lineTo(rope[0]!.x, rope[0]!.y);
-      for (let i = 1; i < N; i++) g.lineTo(rope[i]!.x, rope[i]!.y);
-      g.lineTo(fx0 + (50 + (PULLERS - 1) * 24) + 10, handY(rivalLean) + 1);
-      g.stroke();
-      g.strokeStyle = 'rgba(0,0,0,0.25)';
-      g.lineWidth = 0.8;
-      g.setLineDash([2, 3]);
-      g.stroke();
-      g.setLineDash([]);
+      // rope shadow on the ground, then the teams, then the rope in their hands
+      g.fillStyle = 'rgba(0,0,0,0.16)';
+      for (let i = 0; i < N; i += 2) {
+        const q = rope[i]!;
+        const h = Math.max(0, GROUND + 4 - q.y);
+        g.fillRect(q.x - 2, GROUND + 3, 4, Math.max(0.6, 2 - h * 0.05));
+      }
+      team(-1, me);
+      team(1, riv);
+      drawRope(g);
       // centre flag on the rope
       const mid = rope[Math.floor(N / 2)]!;
       g.fillStyle = '#fff';
@@ -294,6 +301,33 @@ export const create: CreateGame = (seed, theme, size) => {
       g.lineTo(mid.x + 5 + Math.sin(t * 8 + 1) * 1.5, mid.y + 18);
       g.fill();
 
+      g.fillStyle = '#bfe8ff';
+      for (const d of sweat) {
+        g.globalAlpha = Math.min(1, d.life * 2);
+        g.beginPath();
+        g.ellipse(d.x, d.y, 1, 1.6, 0, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+      // momentum: an arrow over the flag showing which way it is moving, and how fast
+      if (phase === 'pull' && Math.abs(vel) > 0.04) {
+        const dir = Math.sign(vel);
+        const len = Math.min(30, Math.abs(vel) * 40);
+        const ax = mid.x;
+        const ay = mid.y - 18;
+        g.strokeStyle = dir > 0 ? me.color : riv.color;
+        g.fillStyle = g.strokeStyle;
+        g.lineWidth = 2.4;
+        g.beginPath();
+        g.moveTo(ax - (dir * len) / 2, ay);
+        g.lineTo(ax + (dir * len) / 2, ay);
+        g.stroke();
+        g.beginPath();
+        g.moveTo(ax + (dir * len) / 2 + dir * 5, ay);
+        g.lineTo(ax + (dir * len) / 2, ay - 4);
+        g.lineTo(ax + (dir * len) / 2, ay + 4);
+        g.fill();
+      }
       fx.draw(g);
       pops.draw(g);
       g.restore();
@@ -328,6 +362,8 @@ export const create: CreateGame = (seed, theme, size) => {
   function applyImpulse(power: number, side: -1 | 1) {
     const k = 0.42;
     vel += side === -1 ? -power * k : power * k;
+    if (side === 1) myPow += power;
+    else rivalPow += power;
   }
 
   function pull(dt: number, input: Input) {
@@ -386,6 +422,7 @@ export const create: CreateGame = (seed, theme, size) => {
         game.score += 25 * level;
       }
       applyImpulse(power, 1);
+      lastHaul = t;
       rating = { text: label, color, t: 0 };
       // dust kicked up at my team's feet, and a drag mark
       const fx0 = W / 2 + offset * MARK;
@@ -470,30 +507,120 @@ export const create: CreateGame = (seed, theme, size) => {
     } else setPhase('count');
   }
 
-  // The slack middle of the rope: a sag that springs toward what the tension allows, plus a vibration
-  // that rings when it snaps taut. Cheap, stable, and it reads like a real rope.
-  let sag = 8;
-  let sagV = 0;
-  let wobble = 0;
-  let wobbleV = 0;
-  let lastTension = 0.5;
-  function updateRope(dt: number) {
+  /** Where puller i of a team stands, how far they lean, and where their hands hold the rope. */
+  function pullerAt(side: -1 | 1, i: number) {
     const fx0 = W / 2 + offset * MARK;
-    const a = { x: fx0 - 50 + 8, y: GROUND - 18 + myLean * 3 };
-    const b = { x: fx0 + 50 - 8, y: GROUND - 18 + rivalLean * 3 };
-    const target = 2 + 9 * (1 - tension);
-    sagV += ((target - sag) * 60 - sagV * 9) * dt;
-    sag += sagV * dt;
-    // a sudden jump in tension (a perfect pull, a heave) twangs the rope
-    if (tension - lastTension > 0.12) wobbleV += (tension - lastTension) * 160;
-    lastTension = tension;
-    wobbleV += (-wobble * 900 - wobbleV * 7) * dt;
-    wobble += wobbleV * dt;
+    const lean = side === -1 ? myLean : rivalLean;
+    const x = fx0 + side * (50 + i * 24);
+    let y = GROUND + 4;
+    let fall = 0;
+    // the loser's front puller tumbles into the pit
+    const losing = (phase === 'won' && side === 1) || (phase === 'lost' && side === -1);
+    if (losing && i === 0) {
+      fall = Math.min(1, phaseT / 1.2);
+      y += fall * 14;
+    }
+    // hand-over-hand: on a pull, the hands reach forward and haul back
+    const haul = side === -1 ? Math.max(0, 1 - (t - lastHaul) * 5) : surge?.phase === 'heave' ? 1 - surge.t / 0.4 : 0;
+    return { x, y, fall, lean, hand: handOf(x, y, side, lean, fall, haul) };
+  }
+  let lastHaul = -9;
+
+  function updateRope(dt: number) {
+    const hold = new Map<number, { x: number; y: number }>();
+    const step = ROPE_L / (N - 1);
+    // each puller grips the rope at the point nearest their reach along it
+    const fx0 = W / 2 + offset * MARK;
+    for (const side of [-1, 1] as const)
+      for (let i = 0; i < PULLERS; i++) {
+        const p = pullerAt(side, i);
+        const k = Math.round((N - 1) / 2 + (side * (50 + i * 24) - side * 4) / step);
+        if (p.fall < 0.6) hold.set(Math.max(1, Math.min(N - 2, k)), p.hand);
+      }
+    // Verlet: gravity, a little air damping
+    const damp = 0.985;
     for (let i = 0; i < N; i++) {
-      const u = i / (N - 1);
-      const bell = 4 * u * (1 - u);
-      rope[i]!.x = a.x + (b.x - a.x) * u;
-      rope[i]!.y = a.y + (b.y - a.y) * u + sag * bell + wobble * Math.sin(u * Math.PI * 2) * bell;
+      const q = rope[i]!;
+      if (hold.has(i)) continue;
+      const vx = (q.x - q.px) * damp;
+      const vy = (q.y - q.py) * damp;
+      q.px = q.x;
+      q.py = q.y;
+      q.x += vx;
+      q.y += vy + 420 * dt * dt;
+    }
+    // the rope stretches a touch under tension, and goes slack when nobody heaves
+    const rest = step * (1.02 - tension * 0.05);
+    for (let it = 0; it < 14; it++) {
+      for (const [k, h] of hold) ((rope[k]!.x = h.x), (rope[k]!.y = h.y));
+      for (let i = 0; i < N - 1; i++) {
+        const a = rope[i]!;
+        const b = rope[i + 1]!;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d = Math.hypot(dx, dy) || 0.001;
+        const diff = (d - rest) / d;
+        const aFixed = hold.has(i);
+        const bFixed = hold.has(i + 1);
+        if (aFixed && bFixed) continue;
+        const wa = aFixed ? 0 : bFixed ? 1 : 0.5;
+        const wb = bFixed ? 0 : aFixed ? 1 : 0.5;
+        a.x += dx * diff * wa;
+        a.y += dy * diff * wa;
+        b.x -= dx * diff * wb;
+        b.y -= dy * diff * wb;
+      }
+      // the tails lie on the ground
+      for (const q of rope) if (q.y > GROUND + 3) q.y = GROUND + 3;
+    }
+    // a sudden jump in tension twangs the middle
+    if (tension - lastTension > 0.12) {
+      const m = rope[Math.floor(N / 2)]!;
+      m.py += (tension - lastTension) * 10;
+    }
+    lastTension = tension;
+    braid = fx0;
+  }
+  let lastTension = 0.5;
+
+  /** A braided rope: a dark core, the fibre colour, and twisted strands that slide as the rope moves. */
+  function drawRope(g: CanvasRenderingContext2D) {
+    const path = () => {
+      g.beginPath();
+      g.moveTo(rope[0]!.x, rope[0]!.y);
+      for (let i = 1; i < N - 1; i++) {
+        const a = rope[i]!;
+        const b = rope[i + 1]!;
+        g.quadraticCurveTo(a.x, a.y, (a.x + b.x) / 2, (a.y + b.y) / 2);
+      }
+      g.lineTo(rope[N - 1]!.x, rope[N - 1]!.y);
+    };
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    path();
+    g.strokeStyle = '#6e5130';
+    g.lineWidth = 3.6;
+    g.stroke();
+    g.strokeStyle = tension > 0.8 ? '#e2c08a' : '#cfa86e';
+    g.lineWidth = 2.6;
+    g.stroke();
+    g.strokeStyle = 'rgba(90,60,25,0.75)';
+    g.lineWidth = 2.6;
+    g.setLineDash([1.4, 2.6]);
+    g.lineDashOffset = -braid * 0.9;
+    g.stroke();
+    g.strokeStyle = 'rgba(255,240,210,0.45)';
+    g.lineWidth = 0.7;
+    g.setLineDash([2, 2]);
+    g.lineDashOffset = -braid * 0.9 + 1;
+    path();
+    g.stroke();
+    g.setLineDash([]);
+    // the knot markers, a hand's width each side of the centre
+    for (const k of [Math.floor(N / 2) - 5, Math.floor(N / 2) + 5]) {
+      const q = rope[k]!;
+      g.fillStyle = '#8a1c1c';
+      g.fillRect(q.x - 1, q.y - 2.5, 2, 5);
     }
   }
 
@@ -531,6 +658,29 @@ export const create: CreateGame = (seed, theme, size) => {
       g.beginPath();
       g.arc(bx + bw - 6 - i * 9, 26, 3, 0, Math.PI * 2);
       g.fill();
+    }
+    // live team strength: how hard each side is pulling right now
+    const sw = bw * 0.36;
+    const sy = 32;
+    g.fillStyle = 'rgba(0,0,0,0.35)';
+    roundRect(g, W / 2 - sw - 2, sy - 1, sw * 2 + 4, 6, 3);
+    g.fill();
+    const mp = clamp(myPow / 3.2, 0, 1);
+    const rp = clamp(rivalPow / 3.2, 0, 1);
+    g.fillStyle = me.color;
+    roundRect(g, W / 2 - sw * mp, sy, sw * mp, 4, 2);
+    g.fill();
+    g.fillStyle = riv.color;
+    roundRect(g, W / 2, sy, sw * rp, 4, 2);
+    g.fill();
+    g.fillStyle = '#fff';
+    g.fillRect(W / 2 - 0.5, sy - 2, 1, 8);
+    text(g, 'POWER', W / 2, sy + 11, 5.5, 'rgba(255,255,255,0.7)', 'center');
+    if (phase === 'pull') {
+      const metres = Math.max(0, (1 - offset) * 4).toFixed(1);
+      const theirs = Math.max(0, (1 + offset) * 4).toFixed(1);
+      text(g, `${metres} m to win`, bx + bw * 0.25, 26, 6.5, '#ffffff', 'center');
+      text(g, `${theirs} m to lose`, bx + bw * 0.75, 26, 6.5, 'rgba(255,255,255,0.7)', 'center');
     }
     text(g, `${game.score}`, W - 10, 13, 10, '#fff', 'right');
     text(g, `LV ${level}`, 10, 13, 9, '#fff', 'left');
@@ -632,11 +782,30 @@ function shadeHex(hex: string, amt: number) {
 }
 
 /** One puller: leaning back against the rope, legs braced, feet digging in. */
-function drawPuller(g: CanvasRenderingContext2D, x: number, y: number, side: -1 | 1, col: { color: string; dark: string; mascot: string }, lean: number, phase: number, fall: number, glow: boolean) {
+/** The angle a puller leans at (away from the centre), and where their hands are in the world. */
+const leanAngle = (side: -1 | 1, lean: number, fall: number) => side * -1 * (0.25 + lean * 0.45) + fall * side * -1.6;
+function handOf(x: number, y: number, side: -1 | 1, lean: number, fall: number, haul: number) {
+  const ang = leanAngle(side, lean, fall);
+  // torso pivot, then the hands out in front (toward the centre) at chest height, reaching on a haul
+  const tx = x + Math.sin(ang) * -10;
+  const ty = y - 12;
+  const hx = -side * (8 + haul * 4);
+  const hy = -9 - lean * 1.5;
+  return { x: tx + Math.cos(ang) * hx - Math.sin(ang) * hy, y: ty + Math.sin(ang) * hx + Math.cos(ang) * hy };
+}
+
+function drawPuller(g: CanvasRenderingContext2D, x: number, y: number, side: -1 | 1, col: { color: string; dark: string; mascot: string }, lean: number, phase: number, fall: number, glow: boolean, hand: { x: number; y: number }) {
   g.save();
   g.translate(x, y);
   // lean away from the centre: my team (left, side −1) leans left
-  const ang = side * -1 * (0.25 + lean * 0.45) + fall * side * -1.6;
+  const ang = leanAngle(side, lean, fall);
+  // feet dig in: a little mound of dirt in front of the boots when the lean is hard
+  if (lean > 0.4 && fall === 0) {
+    g.fillStyle = 'rgba(80,55,30,0.45)';
+    g.beginPath();
+    g.ellipse(-side * 7, 1, 3 + lean * 2, 1.6, 0, Math.PI, 0);
+    g.fill();
+  }
   // shadow
   g.fillStyle = 'rgba(0,0,0,0.25)';
   g.beginPath();
@@ -682,13 +851,20 @@ function drawPuller(g: CanvasRenderingContext2D, x: number, y: number, side: -1 
   // gritted face: eyes squint toward the rope
   g.fillStyle = '#2b2b33';
   g.fillRect(side * 1.4 - 0.6, -21.6, 1.6, 0.9);
-  // arms reaching to the rope
+  g.restore();
+  g.restore();
+  // arms from the shoulder to where the hands grip the rope (world space, so they meet the rope exactly)
+  const sx = x + Math.sin(ang) * -10 - Math.sin(ang) * -13;
+  const sy = y - 12 + Math.cos(ang) * -13;
   g.strokeStyle = '#f1c27d';
   g.lineWidth = 2.4;
+  g.lineCap = 'round';
   g.beginPath();
-  g.moveTo(0, -13);
-  g.lineTo(side * 9, -6 - lean * 2);
+  g.moveTo(sx, sy);
+  g.lineTo(hand.x, hand.y);
   g.stroke();
-  g.restore();
-  g.restore();
+  g.fillStyle = '#e0ad6a';
+  g.beginPath();
+  g.arc(hand.x, hand.y, 1.7, 0, Math.PI * 2);
+  g.fill();
 }

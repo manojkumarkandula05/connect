@@ -1,6 +1,8 @@
 /**
- * Pen Duel physics: two pens (capsules) sliding on a desk, seen from above (x, z). Rigid-body impulses
- * with spin, sliding friction and pen-to-pen collisions; a pen whose centre goes over the edge falls.
+ * Pen Duel physics: two pens (capsules) on a desk, seen from above (x, z). Rigid-body impulses with spin
+ * and pen-to-pen collisions. Friction is anisotropic like a real pen: pushed sideways it rolls on its
+ * barrel and keeps going; pushed along its length it slides and drags to a stop. Spinning about the
+ * vertical axis scrubs the ends on the desk. A pen whose centre of mass passes the edge tips off.
  */
 export const DESK_W = 6.4;
 export const DESK_D = 4.2;
@@ -8,7 +10,8 @@ export const PEN_L = 1.7;
 export const PEN_R = 0.1;
 const MASS = 1;
 const INERTIA = (MASS * PEN_L * PEN_L) / 12;
-const SLIDE = 4.2; // sliding friction (units/s²)
+const SLIDE = 4.8; // sliding along the axis (units/s²)
+const ROLL = 2.4; // rolling sideways on the barrel: much less resistance
 const SPIN_FRICTION = 9; // rad/s²
 const RESTITUTION = 0.55;
 const CONTACT_FRICTION = 0.25;
@@ -78,9 +81,17 @@ export function step(pens: Pen[], dt: number): Hit | null {
     if (p.fell) continue;
     const sp = Math.hypot(p.vx, p.vz);
     if (sp > 0) {
-      const ns = Math.max(0, sp - SLIDE * dt) * (1 - 0.35 * dt);
-      p.vx *= ns / sp;
-      p.vz *= ns / sp;
+      // split the velocity into along-the-pen (slides) and across (rolls), and slow each by its own friction
+      const ux = Math.cos(p.a), uz = Math.sin(p.a);
+      let va = p.vx * ux + p.vz * uz;
+      let vl = -p.vx * uz + p.vz * ux;
+      // a pen that is also rolling slides more easily (and vice versa): share the friction budget
+      const k = sp > 1e-6 ? 1 / sp : 0;
+      va = Math.sign(va) * Math.max(0, Math.abs(va) - SLIDE * Math.abs(va) * k * dt);
+      vl = Math.sign(vl) * Math.max(0, Math.abs(vl) - ROLL * Math.abs(vl) * k * dt - 0.15 * dt);
+      const drag = 1 - 0.3 * dt; // air and the last bit of scuffing
+      p.vx = (va * ux - vl * uz) * drag;
+      p.vz = (va * uz + vl * ux) * drag;
     }
     const sw = Math.abs(p.w);
     if (sw > 0) p.w = Math.sign(p.w) * Math.max(0, sw - SPIN_FRICTION * dt) * (1 - 0.6 * dt);
@@ -153,8 +164,8 @@ export function simulate(start: Pen[], seat: number, f: Flick) {
 export function startPens(_round: number, jitter: (k: number) => number): Pen[] {
   const j = (k: number) => (jitter(k) - 0.5) * 0.5;
   return [
-    { x: -1.3 + j(1) * 0.4, z: j(2), a: Math.PI / 2 + j(3), vx: 0, vz: 0, w: 0, fell: false },
-    { x: 1.3 + j(4) * 0.4, z: j(5), a: Math.PI / 2 + j(6), vx: 0, vz: 0, w: 0, fell: false },
+    { x: -1.75 + j(1) * 0.4, z: j(2) * 1.6, a: Math.PI / 2 + j(3) * 2.4, vx: 0, vz: 0, w: 0, fell: false },
+    { x: 1.75 + j(4) * 0.4, z: j(5) * 1.6, a: Math.PI / 2 + j(6) * 2.4, vx: 0, vz: 0, w: 0, fell: false },
   ];
 }
 
@@ -168,7 +179,7 @@ export function planFlick(pens: Pen[], seat: number, skill = 0.8): Flick {
   let best: Flick = { s: 0, jx: 0.5, jz: 0 };
   let top = -Infinity;
   const toward = Math.atan2(them.z - me.z, them.x - me.x);
-  for (let i = 0; i < 70; i++) {
+  for (let i = 0; i < 30; i++) {
     const ang = toward + (Math.random() - 0.5) * (i < 45 ? 0.6 : 2.4);
     const power = (0.45 + Math.random() * 0.55) * MAX_DRAG * POWER;
     const f: Flick = { s: (Math.random() - 0.5) * PEN_L * 0.8, jx: Math.cos(ang) * power, jz: Math.sin(ang) * power };
@@ -181,7 +192,40 @@ export function planFlick(pens: Pen[], seat: number, skill = 0.8): Flick {
     v += Math.random() * (1 - skill) * 60;
     if (v > top) ((top = v), (best = f));
   }
-  // A little human error.
-  const err = 1 + (Math.random() - 0.5) * (1 - skill) * 0.4;
-  return { s: best.s, jx: best.jx * err, jz: best.jz * err };
+  // Human error: a hand is never perfectly steady, in direction or in strength.
+  const err = 1 + (Math.random() - 0.5) * (1 - skill) * 0.9;
+  const turn = (Math.random() - 0.5) * (1 - skill) * 0.7;
+  const c = Math.cos(turn), sn = Math.sin(turn);
+  return { s: best.s + (Math.random() - 0.5) * (1 - skill) * 0.4, jx: (best.jx * c - best.jz * sn) * err, jz: (best.jx * sn + best.jz * c) * err };
 }
+
+
+/**
+ * What a flick would do, for the aiming guide: the path of the flicked pen until it stops or first touches
+ * the other pen, where that contact is, and which way the other pen would be sent.
+ */
+export function predict(start: Pen[], seat: number, f: Flick) {
+  const pens = start.map(clonePen);
+  applyFlick(pens[seat]!, f);
+  const path: { x: number; z: number }[] = [{ x: pens[seat]!.x, z: pens[seat]!.z }];
+  let impact: { x: number; z: number; dx: number; dz: number; strength: number } | null = null;
+  for (let i = 0; i < 120 * 6; i++) {
+    const other = pens[1 - seat]!;
+    const before = { vx: other.vx, vz: other.vz };
+    const h = step(pens, DT);
+    if (i % 3 === 0) path.push({ x: pens[seat]!.x, z: pens[seat]!.z });
+    if (h) {
+      const dvx = other.vx - before.vx, dvz = other.vz - before.vz;
+      const m = Math.hypot(dvx, dvz) || 1;
+      impact = { x: h.x, z: h.z, dx: dvx / m, dz: dvz / m, strength: h.strength };
+      path.push({ x: pens[seat]!.x, z: pens[seat]!.z });
+      break;
+    }
+    if (pens[seat]!.fell || resting(pens)) break;
+  }
+  return { path, impact, falls: pens[seat]!.fell };
+}
+
+/** Pen styles a computer player might bring (so there is something to win off them). */
+export const PEN_STYLES = ['classic', 'fountain', 'neon', 'pencil', 'marker', 'carbon'] as const;
+export const PEN_NAMES: Record<string, string> = { classic: 'classic ballpoint', fountain: 'gold fountain pen', neon: 'neon gel pen', pencil: 'pencil', marker: 'fat marker', carbon: 'carbon stealth pen' };

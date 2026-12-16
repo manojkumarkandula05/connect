@@ -8,7 +8,8 @@
 export type Sfx =
   | 'tap' | 'jump' | 'land' | 'coin' | 'hit' | 'boom' | 'pop' | 'win' | 'lose' | 'level' | 'whoosh'
   | 'bounce' | 'swish' | 'rim' | 'place' | 'roll' | 'capture' | 'tick' | 'power' | 'error' | 'clack'
-  | 'splash' | 'zap' | 'flip' | 'match' | 'draw' | 'cheer' | 'thud' | 'turn' | 'card' | 'shuffle' | 'step' | 'crowd';
+  | 'splash' | 'zap' | 'flip' | 'match' | 'draw' | 'cheer' | 'thud' | 'turn' | 'card' | 'shuffle' | 'step' | 'crowd'
+  | 'rifle' | 'sniper' | 'shotgun' | 'pistol' | 'reload' | 'bolt' | 'empty' | 'hitmark' | 'headshot' | 'ricochet' | 'distant';
 
 type Inst = 'square' | 'triangle' | 'sawtooth' | 'sine' | 'pluck' | 'bell' | 'pad' | 'epiano' | 'brass' | 'strings';
 interface Recipe {
@@ -54,6 +55,7 @@ const RECIPES: Record<string, Recipe> = {
   hopquest: { bpm: 132, root: 60, scale: MAJ, prog: [0, 4, 5, 3], lead: 'square', bass: 'triangle', drums: FOUR, density: 0.6, voice: { pitch: 1.2, wave: 'square' } },
   bunker: { bpm: 96, root: 45, scale: MIN, prog: [0, 0, 5, 6], lead: 'sawtooth', bass: 'sawtooth', pad: 'pad', drums: { k: 'x..x..x...x..x..', s: '....x.......x..x', h: '..x...x...x...x.' }, density: 0.25, oct: -1, cutoff: 1400, voice: { pitch: 0.7, wave: 'sawtooth' } },
   rebound: { bpm: 140, root: 62, scale: PENT, prog: [0, 3, 1, 4], lead: 'pluck', bass: 'triangle', drums: { k: 'x.....x.x.......', s: '....x.......x...', h: '..x...x...x...x.' }, density: 0.55, voice: { pitch: 1.4, wave: 'triangle' } },
+  ridgeline: { bpm: 104, root: 45, scale: DOR, prog: [0, 6, 5, 6], lead: 'brass', bass: 'sawtooth', pad: 'strings', drums: { k: 'x.....x...x.....', s: '....x.......x...', t: '..............xx', h: 'x.x.x.x.x.x.x.x.' }, density: 0.18, oct: -1, cutoff: 1800, voice: { pitch: 1, wave: 'triangle' } },
   penfight: { bpm: 80, root: 50, scale: HMIN, prog: [0, 5, 3, 4], lead: 'brass', bass: 'sawtooth', pad: 'strings', drums: { k: 'x.......x.x.....', t: '......x.......xx', h: '' }, density: 0.2, oct: -1, cutoff: 2600, voice: { pitch: 0.85, wave: 'triangle' } },
   stackfall: { bpm: 128, root: 57, scale: HMIN, prog: [0, 3, 4, 0], lead: 'square', bass: 'square', drums: FOUR, density: 0.7, voice: { pitch: 1, wave: 'square' } },
   serpent: { bpm: 112, root: 52, scale: PHR, prog: [0, 1, 0, 6], lead: 'pluck', bass: 'triangle', drums: { b: 'x..x..x.x..x..x.', h: '..x...x...x...x.' }, density: 0.5, voice: { pitch: 1.1, wave: 'triangle' } },
@@ -498,5 +500,17 @@ export function sfx(name: Sfx, amount = 1): void {
     case 'card': (hiss(1800, 8000, 0.07, 0.25), tone(500, 300, 0.04, 0.12, 'sine')); break;
     case 'shuffle': for (let i = 0; i < 8; i++) hiss(1800, 8000, 0.04, 0.18, t + i * 0.035); break;
     case 'step': tone(160, 120, 0.05, 0.2, 'sine'); break;
+    // guns: a crack of filtered noise for the muzzle blast, a low thump for the body, and a tail
+    case 'rifle': (hiss(900, 7000, 0.09, 0.55, t, 1800), tone(140, 55, 0.09, 0.5, 'sine'), hiss(200, 1200, 0.25, 0.15, t + 0.03, 300)); break;
+    case 'sniper': (hiss(500, 9000, 0.12, 0.8, t, 900), tone(90, 30, 0.35, 0.8, 'sine'), hiss(80, 900, 1.1, 0.3, t + 0.05, 150)); break;
+    case 'shotgun': (hiss(300, 5000, 0.16, 0.85, t, 700), tone(70, 28, 0.3, 0.85, 'sine'), hiss(100, 800, 0.6, 0.25, t + 0.04, 160)); break;
+    case 'pistol': (hiss(1200, 8000, 0.07, 0.45, t, 2400), tone(200, 80, 0.06, 0.35, 'sine')); break;
+    case 'reload': (tone(900, 600, 0.03, 0.25, 'square'), hiss(2000, 6000, 0.05, 0.25, t + 0.12), tone(500, 700, 0.04, 0.3, 'square', t + 0.35)); break;
+    case 'bolt': (tone(700, 400, 0.05, 0.3, 'square'), tone(400, 900, 0.05, 0.3, 'square', t + 0.18)); break;
+    case 'empty': tone(1800, 1500, 0.025, 0.25, 'square'); break;
+    case 'hitmark': tone(2600, 2400, 0.035, 0.22, 'sine'); break;
+    case 'headshot': (tone(3200, 3000, 0.05, 0.3, 'sine'), tone(1600, 1500, 0.08, 0.2, 'sine', t + 0.04)); break;
+    case 'ricochet': tone(3000, 900, 0.22, 0.12, 'sine'); break;
+    case 'distant': (hiss(150, 1500, 0.4, 0.22, t, 300), tone(80, 40, 0.3, 0.2, 'sine')); break;
   }
 }

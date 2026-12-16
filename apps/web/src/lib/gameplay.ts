@@ -107,12 +107,34 @@ export function playerName(s: Pick<Session, 'chat'> & { names?: Record<string, s
 /** The name I last chose to play under (shared by every game). */
 const savedName = () => (localStorage.getItem('games.name') ?? '').slice(0, 16);
 
+/**
+ * Live games (Ridgeline) talk over direct WebRTC data channels (see livelink.ts); 'signal' game messages
+ * carry their offers and answers, and the game state itself when no direct channel can be opened. Signals
+ * that arrive before the game has set up its link wait here for it.
+ */
+type SignalFn = (from: string, data: Record<string, unknown>) => void;
+const liveHandlers = new Map<string, SignalFn>();
+const earlySignals = new Map<string, { from: string; data: Record<string, unknown>; at: number }[]>();
+export function onLiveSignal(session: string, fn: SignalFn) {
+  liveHandlers.set(session, fn);
+  const queued = earlySignals.get(session) ?? [];
+  earlySignals.delete(session);
+  for (const q of queued) if (Date.now() - q.at < 60_000) fn(q.from, q.data);
+  return () => void (liveHandlers.get(session) === fn && liveHandlers.delete(session));
+}
+export function sendLiveSignal(data: Record<string, unknown>) {
+  const s = gs().open?.s;
+  if (!s) return;
+  void send(s, 'signal', { data: JSON.stringify(data) });
+}
+
 let lastSent = 0;
 function send(s: Pick<Session, 'chat' | 'group' | 'session' | 'game'>, action: GameContent['action'], extra: { seed?: number; score?: number; data?: string } = {}, id: string = client.newId()) {
   if (!s.chat) return Promise.resolve(undefined); // a race against computer players only: nothing to send
   const base = { t: 'game' as const, id, session: s.session, game: s.game, action, ...extra, sentAt: Date.now() };
-  // Only the invite waits for someone who is offline; live game traffic is useless after a few minutes.
-  const opts = action === 'invite' ? {} : { ttlSec: 600 };
+  // Only the invite waits for someone who is offline; live game traffic is useless after a few minutes,
+  // and a live signal after a few seconds.
+  const opts = action === 'invite' ? {} : { ttlSec: action === 'signal' ? 60 : 600 };
   if (action === 'move') lastSent = Date.now();
   const p = s.group ? client.sendToGroup(s.chat, { ...base, groupId: s.chat }, opts) : client.send(s.chat, { ...base, conversationWith: s.chat }, opts);
   return p.catch(() => undefined);
@@ -379,6 +401,17 @@ export async function onGameContent(rc: ReceivedContent) {
     /* ignore bad data */
   }
 
+  if (c.action === 'signal') {
+    if (!s) return;
+    const fn = liveHandlers.get(c.session);
+    if (fn) fn(from, data);
+    else {
+      const q = earlySignals.get(c.session) ?? [];
+      q.push({ from, data, at: Date.now() });
+      earlySignals.set(c.session, q.slice(-40));
+    }
+    return;
+  }
   switch (c.action) {
     case 'invite': {
       if (await getMessage(c.id)) return;

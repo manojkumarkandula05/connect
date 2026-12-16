@@ -105,3 +105,37 @@ const subscribe = (f: () => void) => (subs.add(f), () => void subs.delete(f));
 export function useSkin(game: string, key: string) {
   return useSyncExternalStore(subscribe, () => skin(game, key));
 }
+
+/**
+ * Winnings: some options are not chosen but taken. In Pen Duel the winner keeps the loser's pen, so a pen
+ * is yours once you have beaten someone who brought it (the classic ballpoint and the pencil you start with).
+ */
+const WON_KEY = 'games.won';
+let won: Record<string, string[]> = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(WON_KEY) || '{}') as Record<string, string[]>;
+  } catch {
+    return {};
+  }
+})();
+const STARTERS: Record<string, string[]> = { 'penfight.pen': ['classic', 'pencil'] };
+/** Whether an option has to be won first, and is not yet. */
+export function locked(game: string, key: string, id: string) {
+  const starters = STARTERS[`${game}.${key}`];
+  if (!starters) return false;
+  // a pen chosen before pens could be won stays yours
+  return !starters.includes(id) && !(won[`${game}.${key}`] ?? []).includes(id) && state[game]?.[key] !== id;
+}
+/** Records a won option. Returns true when it is new to the collection. */
+export function addWon(game: string, key: string, id: string) {
+  if (!locked(game, key, id)) return false;
+  const k = `${game}.${key}`;
+  won = { ...won, [k]: [...(won[k] ?? []), id] };
+  try {
+    localStorage.setItem(WON_KEY, JSON.stringify(won));
+  } catch {
+    /* private mode */
+  }
+  subs.forEach((f) => f());
+  return true;
+}
