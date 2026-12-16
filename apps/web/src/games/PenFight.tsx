@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { rng } from './core';
-import { localPoint, SEAT_COLORS, type BoardProps } from './net';
+import { localPoint, opt, SEAT_COLORS, type BoardProps } from './net';
 import { DESK_D, DESK_W, DT, MAX_DRAG, PEN_L, PEN_R, POWER, applyFlick, clonePen, planFlick, resting, simulate, startPens, step, type Flick, type Pen } from './penphysics';
 import { Players, ResultPanel, TurnLine, resultText, useBot, useResult } from './TableKit';
 import { sfx } from './audio';
@@ -12,7 +12,6 @@ import { skin } from './skins';
  * A move is the flick plus where both pens ended up (worked out by the player who flicked, so every
  * device shows the same result); the others replay the flick to animate it.
  */
-const WIN = 2;
 type End = [number, number, number, 0 | 1];
 interface Move extends Flick {
   end: [End, End];
@@ -31,7 +30,7 @@ interface Shot {
   next: Pen[];
 }
 
-function replay(seed: number, logs: Move[][], left: boolean[]) {
+function replay(seed: number, logs: Move[][], left: boolean[], WIN = 2) {
   const jitter = (round: number) => {
     const R = rng((seed ^ Math.imul(round + 3, 0x45d9f3b)) >>> 0);
     return () => R.next();
@@ -613,7 +612,8 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean): Scene 
 
 export default function PenFight({ net, rotated }: BoardProps) {
   const logs = net.logs as Move[][];
-  const st = useMemo(() => replay(net.seed, logs, net.seats.map((s) => s.left)), [net.seed, logs, net.seats]);
+  const WIN = opt(net, 'rounds', 2);
+  const st = useMemo(() => replay(net.seed, logs, net.seats.map((s) => s.left), WIN), [net.seed, logs, net.seats, WIN]);
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<Scene | null>(null);
   const [animating, setAnimating] = useState(false);

@@ -11,6 +11,7 @@ import { IconX } from '../ui/icons';
 import { audioSettings, duckMusic, playMusic, sfx, unlockAudio } from './audio';
 import { SKINS, setSkin, useSkin } from './skins';
 import { Avatar } from '../ui/kit';
+import { Setup, defaultOpts, type SetupCfg } from './Setup';
 
 const LOADERS: Record<string, () => Promise<{ create: CreateGame }>> = {
   hopquest: () => loadChunk(() => import('./hopquest')),
@@ -203,6 +204,8 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
   const [run, setRun] = useState(0);
   const [seed, setSeed] = useState(open.seed);
   const [keysOpen, setKeysOpen] = useState(false);
+  // Every game starts with its setup screen (players, names, options) unless it's an online game.
+  const [cfg, setCfg] = useState<SetupCfg | null>(null);
   useEffect(() => void getBest(meta.id).then(setBest), [meta.id, run]);
   // Each game's own soundtrack, while it's open.
   useEffect(() => {
@@ -224,8 +227,16 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
     return () => clearTimeout(t);
   }, [score, s?.phase, over]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const playing = !s || s.phase === 'playing' || (s.phase === 'done' && meta.mode === 'turn');
+  const playing = (!s && !!cfg) || (!!s && (s.phase === 'playing' || (s.phase === 'done' && meta.mode === 'turn')));
   const running = !over && playing;
+  const begin = (c: SetupCfg) => {
+    if (meta.mode === 'race' && c.racers > 1) {
+      games.close();
+      games.raceBots(meta.id, c.racers - 1);
+      return;
+    }
+    setCfg(c);
+  };
 
   const onOver = (final: number) => {
     setOver(true);
@@ -279,15 +290,19 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
       </header>
 
       <div className="relative min-h-0 flex-1">
+        {!s && !cfg ? (
+          <Setup meta={meta} onStart={begin} onCancel={() => games.close()} />
+        ) : (
         <GameBoundary key={`${seed}-${run}`}>
           {meta.kind === 'canvas' ? (
             <CanvasGame meta={meta} seed={s ? open.seed : seed} running={running} touch={touch} layout={layout} rotated={rotated} onScore={setScore} onOver={onOver} />
           ) : (
             <Suspense fallback={<Loading />}>
-              <Board meta={meta} seed={s ? open.seed : seed} running={running} touch={touch} rotated={rotated} onScore={setScore} onOver={onOver} onAgain={again} />
+              <Board meta={meta} cfg={cfg} seed={s ? open.seed : seed} running={running} touch={touch} rotated={rotated} onScore={setScore} onOver={onOver} onAgain={again} />
             </Suspense>
           )}
         </GameBoundary>
+        )}
         {s && <SessionOverlay s={s} meta={meta} over={over} />}
         {!s && over && meta.mode === 'race' && (
           <Panel>
@@ -311,40 +326,40 @@ function Play({ meta, touch, layout, rotated }: { meta: GameMeta; touch: boolean
 }
 
 /** Table and party games: a React component fed by the shared move lists (or computer players when alone). */
-function Board({ meta, seed, running, touch, rotated, onScore, onOver, onAgain }: { meta: GameMeta; seed: number; running: boolean; touch: boolean; rotated: boolean; onScore: (n: number) => void; onOver: (n: number) => void; onAgain: () => void }) {
+function Board({ meta, cfg, seed, running, touch, rotated, onScore, onOver, onAgain }: { meta: GameMeta; cfg: SetupCfg | null; seed: number; running: boolean; touch: boolean; rotated: boolean; onScore: (n: number) => void; onOver: (n: number) => void; onAgain: () => void }) {
   const s = useGames((x) => x.open?.s);
   const me = useApp((x) => x.me);
-  const [seats, setSeats] = useState(meta.solo);
-  const [soloLogs, setSoloLogs] = useState<unknown[][]>(() => Array.from({ length: meta.solo }, () => []));
-  useEffect(() => setSoloLogs(Array.from({ length: seats }, () => [])), [seed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const seatsCfg = cfg?.seats ?? [{ name: 'You', kind: 'me' as const }];
+  const [soloLogs, setSoloLogs] = useState<unknown[][]>(() => seatsCfg.map(() => []));
+  useEffect(() => setSoloLogs(seatsCfg.map(() => [])), [seed]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Pass and play: whoever's turn it is (when they share this device) plays as "me".
+  const [active, setActive] = useState(0);
+  const hotseat = seatsCfg.some((x) => x.kind === 'local');
   const Comp = BOARDS[meta.id]!;
 
   const net: Net = useMemo(() => {
     if (!s) {
-      const names = botNames(seed, soloLogs.length);
-      const list: Seat[] = soloLogs.map((_, i) => ({ id: i === 0 ? (me?.id ?? 'me') : `bot:${i}:${names[i - 1]}`, name: i === 0 ? 'You' : names[i - 1]!, me: i === 0, bot: i > 0, left: false }));
+      const list: Seat[] = seatsCfg.map((c, i) => ({ id: c.kind === 'me' ? (me?.id ?? 'me') : `${c.kind === 'bot' ? 'bot' : 'local'}:${i}:${c.name}`, name: c.name, me: i === active, bot: c.kind === 'bot', left: false }));
       return {
         seed,
         seats: list,
-        me: 0,
+        me: active,
         logs: soloLogs,
         solo: true,
         drivesBots: true,
-        play: (m) => setSoloLogs((l) => l.map((x, i) => (i === 0 ? [...x, m] : x))),
+        opts: { ...defaultOpts(meta), ...cfg?.opts },
+        hotseat,
+        onTurn: hotseat ? (t: number) => seatsCfg[t] && seatsCfg[t].kind !== 'bot' && setActive(t) : undefined,
+        play: (m) => setSoloLogs((l) => l.map((x, i) => (i === active ? [...x, m] : x))),
         bot: (seat, m) => setSoloLogs((l) => l.map((x, i) => (i === seat ? [...x, m] : x))),
         over: () => undefined,
-        again: onAgain,
-        setSeats:
-          meta.mode === 'turn' && meta.players[1] > 2 && (meta.solo > 1 || meta.bots)
-            ? (n) => {
-                const k = Math.max(meta.bots ? 1 : 2, Math.min(meta.players[1], n));
-                setSeats(k);
-                setSoloLogs(Array.from({ length: k }, () => []));
-              }
-            : undefined,
+        again: () => {
+          setActive(0);
+          onAgain();
+        },
       };
     }
-    const list: Seat[] = s.players.map((id) => ({ id, name: playerName(s, id), me: id === s.me, bot: isBot(id), left: s.left.includes(id) }));
+    const list: Seat[] = s.players.map((id) => ({ id, name: s.names?.[id] || playerName(s, id), me: id === s.me, bot: isBot(id), left: s.left.includes(id) }));
     return {
       seed: s.seed,
       seats: list,
@@ -352,15 +367,27 @@ function Board({ meta, seed, running, touch, rotated, onScore, onOver, onAgain }
       logs: s.players.map((id) => s.logs[id] ?? []),
       solo: false,
       drivesBots: botDriver(s) === s.me,
+      opts: { ...defaultOpts(meta), ...s.opts },
       play: (m) => games.move(m),
       bot: (seat, m) => games.botMove(s.players[seat]!, m),
       over: (r) => games.over(r.text),
-      again: () => void games.challenge(s.chat, meta.id),
+      again: () => void games.challenge(s.chat, meta.id, s.opts),
     };
-  }, [s, soloLogs, seed, me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [s, soloLogs, seed, me?.id, active, cfg]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (s && s.phase !== 'playing' && s.phase !== 'done') return null;
-  return <Comp key={`${seed}-${seats}`} seed={net.seed} running={running} onScore={onScore} onOver={onOver} net={net} touch={touch} rotated={rotated} />;
+  return <Comp key={`${seed}-${seatsCfg.length}`} seed={net.seed} running={running} onScore={onScore} onOver={onOver} net={net} touch={touch} rotated={rotated} />;
+}
+
+/** In an online lobby: the name I play under in this game. */
+function LobbyName({ s }: { s: Session }) {
+  const [v, setV] = useState(s.names?.[s.me] ?? localStorage.getItem('games.name') ?? '');
+  return (
+    <label className="mt-4 flex items-center gap-2 rounded-2xl bg-black/[0.04] px-3 py-2 text-left dark:bg-white/[0.06]">
+      <span className="shrink-0 text-[13px] font-medium muted">Your name</span>
+      <input value={v} maxLength={16} placeholder="Name in this game" onChange={(e) => setV(e.target.value)} onBlur={() => games.setName(v)} onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()} className="min-w-0 flex-1 bg-transparent text-[15px] font-semibold outline-none" />
+    </label>
+  );
 }
 
 /** Header controls: music and sound on/off, the game's personal style, and full screen on phones. */
@@ -500,6 +527,21 @@ function SessionOverlay({ s, meta, over }: { s: Session; meta: GameMeta; over: b
             ))}
           </div>
         )}
+        <LobbyName s={s} />
+        {host &&
+          (meta.setup ?? []).map((o) => (
+            <div key={o.key} className="mt-3 text-left">
+              <div className="mb-1.5 text-[12px] font-semibold uppercase tracking-wider muted">{o.label}</div>
+              <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${o.choices.length}, minmax(0, 1fr))` }}>
+                {o.choices.map((c) => (
+                  <button key={c.v} type="button" onClick={() => games.setOpt(o.key, c.v)} className={`rounded-xl py-2 text-[13px] font-bold transition ${(s.opts?.[o.key] ?? o.def) === c.v ? 'bg-accent text-ink-950' : 'bg-black/[0.05] dark:bg-white/[0.07]'}`}>
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        {!host && (meta.setup ?? []).length > 0 && <div className="mt-3 text-[12.5px] muted">{(meta.setup ?? []).map((o) => `${o.label}: ${o.choices.find((c) => c.v === (s.opts?.[o.key] ?? o.def))?.label ?? ''}`).join(' · ')}</div>}
         {host && botsOk && free > 0 && (
           <div className="mt-4 flex items-center justify-between rounded-2xl bg-black/[0.04] px-3 py-2 dark:bg-white/[0.06]">
             <span className="text-left text-[13px] font-medium">Computer players</span>

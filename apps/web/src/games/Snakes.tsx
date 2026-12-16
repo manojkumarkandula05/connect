@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { rng } from './core';
 import type { BoardProps } from './net';
 import { SEAT_COLORS } from './net';
-import { Players, ResultPanel, SeatPicker, TurnLine, resultText, useBot, useResult } from './TableKit';
+import { Players, ResultPanel, TurnLine, resultText, useBot, useResult, who } from './TableKit';
 import { Dice3D } from './Dice3D';
 import { sfx } from './audio';
 import { useSkin } from './skins';
@@ -15,7 +15,7 @@ const JUMPS: Record<number, number> = {
   // ladders
   2: 38, 8: 31, 21: 42, 28: 84, 51: 67, 71: 91, 80: 99,
   // snakes
-  97: 78, 93: 68, 87: 24, 64: 43, 62: 19, 56: 34, 48: 26, 36: 6,
+  97: 78, 93: 68, 87: 57, 64: 43, 56: 34, 48: 26, 36: 6,
 };
 const LADDERS = Object.entries(JUMPS).filter(([a, b]) => +b > +a).map(([a, b]) => [+a, +b] as const);
 const SNAKES = Object.entries(JUMPS).filter(([a, b]) => +b < +a).map(([a, b]) => [+a, +b] as const);
@@ -121,12 +121,11 @@ export default function Snakes({ net }: BoardProps) {
   const lastRoll = st.last?.roll ?? null;
   return (
     <div className="absolute inset-0 flex flex-col items-center" style={{ background: B.bg }}>
-      <Players net={net} turn={st.done ? undefined : st.turn} scores={shown.map((p) => p)} label={() => '■'} />
-      {net.solo && <div className="h-8 shrink-0"><SeatPicker net={net} max={4} /></div>}
+      <Players net={net} turn={st.done ? undefined : st.turn} scores={shown.map((p) => (p ? `#${p}` : '–'))} />
       <TurnLine net={net} turn={st.turn} done={st.done}>
         {busy && st.last ? (
           <div className="animate-pop rounded-full bg-black/40 px-4 py-1.5 text-[13.5px] font-semibold text-white backdrop-blur">
-            {st.last.seat === net.me ? 'You' : net.seats[st.last.seat]!.name} rolled {st.last.roll}
+            {who(net, st.last.seat)} rolled {st.last.roll}
             {ride ? (ride.kind === 'ladder' ? ' · up the ladder! 🪜' : ' · snake! 🐍') : ''}
           </div>
         ) : undefined}
@@ -151,7 +150,7 @@ export default function Snakes({ net }: BoardProps) {
               return (
                 <g key={n}>
                   <rect x={x - 0.5} y={y - 0.5} width={1} height={1} fill={(row + (i % 10)) % 2 ? B.a : B.b} />
-                  <text x={x - 0.42} y={y - 0.3} fontSize={0.24} fontWeight={700} fill={B.ink} opacity={0.65}>
+                  <text x={x - 0.42} y={y - 0.3} fontSize={0.2} fontWeight={700} fill={B.ink} opacity={0.45}>
                     {n}
                   </text>
                 </g>
@@ -194,8 +193,8 @@ export default function Snakes({ net }: BoardProps) {
               const ang = Math.atan2(y1 - (y1 + dy * 0.25 + py), x1 - (x1 + dx * 0.25 + px));
               return (
                 <g key={`s${a}`} style={{ filter: 'drop-shadow(0.05px 0.1px 0.05px rgba(0,0,0,0.5))' }}>
-                  <path d={d} fill="none" stroke={hue} strokeWidth={0.3} strokeLinecap="round" />
-                  <path d={d} fill="none" stroke="url(#sl-scales)" strokeWidth={0.3} strokeLinecap="round" />
+                  <path d={d} fill="none" stroke={hue} strokeWidth={0.26} strokeLinecap="round" />
+                  <path d={d} fill="none" stroke="url(#sl-scales)" strokeWidth={0.26} strokeLinecap="round" />
                   <path d={d} fill="none" stroke="rgba(255,255,255,0.35)" strokeWidth={0.06} strokeDasharray="0.12 0.22" strokeLinecap="round" />
                   <g transform={`translate(${x1} ${y1}) rotate(${(ang * 180) / Math.PI})`}>
                     <ellipse cx={0.08} cy={0} rx={0.27} ry={0.21} fill={hue} />
@@ -216,13 +215,14 @@ export default function Snakes({ net }: BoardProps) {
             const [x, y] = xy(shown[i] ?? 0);
             const same = net.seats.map((_, j) => j).filter((j) => (shown[j] ?? 0) === (shown[i] ?? 0));
             const k = same.indexOf(i);
-            const off = same.length > 1 ? [(k % 2) * 0.32 - 0.16, Math.floor(k / 2) * 0.32 - 0.16] : [0, 0];
+            const off = same.length > 1 ? [(k % 3) * 0.3 - (same.length > 2 ? 0.3 : 0.15), Math.floor(k / 3) * 0.34 - (same.length > 3 ? 0.17 : 0)] : [0, 0];
+            const active = st.turn === i && !st.done;
             const riding = ride?.seat === i;
             const col = SEAT_COLORS[i]!;
             return (
               <div
                 key={s.id}
-                className="pointer-events-none absolute z-10"
+                className={`pointer-events-none absolute ${active ? 'z-20' : 'z-10'}`}
                 style={{
                   left: `calc(6px + ${((x + off[0]!) / 10) * 100}% - ${((x + off[0]!) / 10) * 12}px)`,
                   top: `calc(6px + ${((y + off[1]!) / 10) * 100}% - ${((y + off[1]!) / 10) * 12}px)`,
@@ -230,6 +230,13 @@ export default function Snakes({ net }: BoardProps) {
                   opacity: s.left ? 0.35 : 1,
                 }}
               >
+                {/* the player's name floats above their token and travels with it */}
+                <div
+                  className="absolute left-0 top-0 -translate-x-1/2 whitespace-nowrap rounded-full px-1.5 py-[1px] font-bold text-white shadow-[0_2px_6px_rgba(0,0,0,0.35)] transition-transform duration-300"
+                  style={{ background: col, fontSize: active ? 10 : 8.5, transform: `translate(-50%, calc(-100% - clamp(13px, 3.6vw, 20px) - ${same.length > 1 ? Math.floor(k / 3) * 2 : 0}px)) scale(${active ? 1.08 : 1})`, opacity: active || same.length < 3 ? 1 : 0.8 }}
+                >
+                  {who(net, i).slice(0, 9)}
+                </div>
                 <div
                   className="-translate-x-1/2 -translate-y-[70%] rounded-full"
                   style={{
@@ -245,11 +252,17 @@ export default function Snakes({ net }: BoardProps) {
           })}
         </div>
       </div>
-      <div className="flex items-center gap-3 py-2">
-        <Dice3D value={lastRoll} k={st.k} size={54} onClick={() => myTurn && net.play('r')} disabled={!myTurn} glow={myTurn ? SEAT_COLORS[net.me] : undefined} />
-        <div className="w-36 text-[13px] font-medium text-white/85">{myTurn ? 'Tap the die to roll' : st.done ? '' : busy ? '…' : `${net.seats[st.turn]!.name} is rolling`}</div>
+      <div className="my-2 flex items-center gap-3 rounded-[22px] bg-black/25 py-2 pl-2 pr-4 backdrop-blur-md">
+        <Dice3D value={lastRoll} k={st.k} size={52} onClick={() => myTurn && net.play('r')} disabled={!myTurn} glow={myTurn ? SEAT_COLORS[net.me] : undefined} />
+        <div className="w-40">
+          <div className="flex items-center gap-1.5 text-[14px] font-bold text-white">
+            <span className="h-2.5 w-2.5 rounded-full" style={{ background: SEAT_COLORS[busy && st.last ? st.last.seat : st.turn] }} />
+            {st.done && !busy ? 'Game over' : who(net, busy && st.last ? st.last.seat : st.turn)}
+          </div>
+          <div className="text-[12px] font-medium text-white/70">{myTurn ? 'Tap the die to roll' : st.done ? '' : busy ? 'Moving…' : 'Rolling…'}</div>
+        </div>
       </div>
-      {st.done && !busy && <ResultPanel net={net} winners={st.winners} detail={net.seats.map((s, i) => `${s.me ? 'You' : s.name} ${shown[i]}`).join(' · ')} />}
+      {st.done && !busy && <ResultPanel net={net} winners={st.winners} detail={net.seats.map((_, i) => `${who(net, i)} ${shown[i]}`).join(' · ')} />}
     </div>
   );
 }

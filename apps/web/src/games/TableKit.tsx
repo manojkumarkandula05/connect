@@ -22,7 +22,7 @@ export function Players({ net, turn, scores, label, colors = SEAT_COLORS }: { ne
             <span className={`grid h-7 w-7 place-items-center rounded-full text-[12px] font-bold text-white ${on ? 'animate-pulse' : ''}`} style={{ background: colors[i % colors.length] }}>
               {label ? label(i) : s.name.slice(0, 1).toUpperCase()}
             </span>
-            <span className="max-w-[84px] truncate text-[13px] font-semibold text-ink-900 dark:text-ink-50">{s.me ? 'You' : s.name}</span>
+            <span className="max-w-[84px] truncate text-[13px] font-semibold text-ink-900 dark:text-ink-50">{who(net, i)}</span>
             {s.bot && (
               <span title="Computer player" className="-ml-1 text-[11px] opacity-60">
                 🤖
@@ -45,7 +45,7 @@ export function TurnLine({ net, turn, done, children }: { net: Net; turn: number
         children
       ) : (
         <div key={`${turn}`} className={`animate-pop rounded-full px-4 py-1.5 text-[13.5px] font-semibold ${mine ? 'text-white' : 'bg-black/[0.05] dark:bg-white/[0.07]'}`} style={mine ? { background: SEAT_COLORS[turn] } : undefined}>
-          {mine ? 'Your turn' : s?.left ? `${s.name} left` : `${s?.name ?? '…'} is playing…`}
+          {mine ? (net.hotseat ? `${s?.name}’s turn` : 'Your turn') : s?.left ? `${s.name} left` : `${s?.name ?? '…'} is playing…`}
         </div>
       )}
     </div>
@@ -60,6 +60,9 @@ export function useBot(net: Net, turn: number, done: boolean, pick: () => unknow
   const pickRef = useRef(pick);
   pickRef.current = pick;
   const total = net.logs.reduce((n, l) => n + l.length, 0);
+  useEffect(() => {
+    if (!done) net.onTurn?.(turn);
+  }, [turn, done]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (done || !net.drivesBots || !net.seats[turn]?.bot) return;
     const r = Math.random();
@@ -86,14 +89,20 @@ export function useResult(net: Net, id: string, done: boolean, winners: number[]
   }, [done]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
+/** How to call a seat: "You" for me (unless friends share this device), otherwise their name. */
+export function who(net: Net, seat: number) {
+  const s = net.seats[seat];
+  return s?.me && !net.hotseat ? 'You' : (s?.name ?? '');
+}
+
 export function resultText(net: Net, winners: number[]) {
   if (!winners.length) return 'It’s a draw';
-  if (winners.length > 1) return `Tie: ${winners.map((w) => (w === net.me ? 'You' : net.seats[w]!.name)).join(' & ')}`;
-  return winners[0] === net.me ? 'You won' : `${net.seats[winners[0]!]!.name} won`;
+  if (winners.length > 1) return `Tie: ${winners.map((w) => who(net, w)).join(' & ')}`;
+  return net.hotseat || winners[0] !== net.me ? `${net.seats[winners[0]!]!.name} won` : 'You won';
 }
 
 export function ResultPanel({ net, winners, detail, extra }: { net: Net; winners: number[]; detail?: ReactNode; extra?: ReactNode }) {
-  const won = winners.includes(net.me);
+  const won = net.hotseat ? winners.length > 0 : winners.includes(net.me);
   const [show, setShow] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => setShow(true), 650); // let the last move land first

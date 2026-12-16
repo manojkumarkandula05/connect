@@ -1,15 +1,15 @@
 import { useMemo, useRef, useState } from 'react';
-import type { BoardProps } from './net';
+import { opt, type BoardProps } from './net';
 import { SEAT_COLORS } from './net';
-import { Players, ResultPanel, SeatPicker, TurnLine, useBot, useMoveSound, useResult } from './TableKit';
+import { Players, ResultPanel, TurnLine, useBot, useMoveSound, useResult } from './TableKit';
 import { useSkin } from './skins';
 
 /**
- * Dots & Boxes on a 6 × 7 grid of dots (5 × 6 boxes). Moves are edge numbers.
+ * Dots & Boxes on a grid of dots picked before the start (4 × 5 up to 10 × 11). Moves are edge numbers.
  * Draw a line by dragging from one dot to the next (or tap two neighbouring dots, or tap the gap).
  */
-const C = 6; // dot columns
-const R = 7; // dot rows
+/** Everything that depends on the board size (dot columns C × dot rows R). */
+function makeGeom(C: number, R: number) {
 const HN = R * (C - 1);
 const VN = (R - 1) * C;
 const E = HN + VN;
@@ -92,15 +92,6 @@ function aiMove(edges: number[]): number {
   return best;
 }
 
-/** Paper looks (notebook uses the app's light/dark colours). */
-const PAPERS: Record<string, { bg: string; grid: string; dot: string }> = {
-  chalk: { bg: '#1f3a2e', grid: 'rgba(255,255,255,0.06)', dot: '#e8f0e8' },
-  blueprint: { bg: '#123a73', grid: 'rgba(207,227,255,0.16)', dot: '#e8f1ff' },
-  kraft: { bg: '#c9a678', grid: 'rgba(91,58,30,0.14)', dot: '#4a2e17' },
-};
-
-const S = 56; // dot spacing (svg units)
-const P = 26;
 const W = (C - 1) * S + P * 2;
 const H = (R - 1) * S + P * 2;
 const dotXY = (d: number) => [P + (d % C) * S, P + Math.floor(d / C) * S] as const;
@@ -118,7 +109,24 @@ function edgeDots(e: number): [number, number] {
   return [r * C + c, (r + 1) * C + c];
 }
 
+  return { C, R, HN, VN, E, h, v, BOXES, boxesOf, edgeBetween, replay, sidesWith, gives, closes, aiMove, W, H, dotXY, ends, edgeDots };
+}
+
+/** Paper looks (notebook uses the app's light/dark colours). */
+const PAPERS: Record<string, { bg: string; grid: string; dot: string }> = {
+  chalk: { bg: '#1f3a2e', grid: 'rgba(255,255,255,0.06)', dot: '#e8f0e8' },
+  blueprint: { bg: '#123a73', grid: 'rgba(207,227,255,0.16)', dot: '#e8f1ff' },
+  kraft: { bg: '#c9a678', grid: 'rgba(91,58,30,0.14)', dot: '#4a2e17' },
+};
+
+const S = 56; // dot spacing (svg units)
+const P = 26;
+
 export default function Dots({ net }: BoardProps) {
+  const size = opt(net, 'size', 6);
+  const geom = useMemo(() => makeGeom(size, size + 1), [size]);
+  const { C, R, E, BOXES, replay, aiMove, W, H, dotXY, ends, edgeBetween, gives, closes } = geom;
+  void BOXES;
   const logs = net.logs as number[][];
   const st = useMemo(() => replay(logs, net.seats.map((s) => s.left)), [logs, net.seats]);
   const myTurn = !st.done && st.turn === net.me;
@@ -227,7 +235,7 @@ export default function Dots({ net }: BoardProps) {
     <div className="absolute inset-0 flex flex-col items-center">
       <Players net={net} turn={st.done ? undefined : st.turn} scores={st.scores} />
       {/* the space stays when the picker goes, so the board never jumps under a finger */}
-      {net.solo && <div className="h-8 shrink-0"><SeatPicker net={net} max={4} /></div>}
+      
       <TurnLine net={net} turn={st.turn} done={st.done}>
         {myTurn ? (
           <div className="animate-pop rounded-full px-4 py-1.5 text-[13.5px] font-semibold text-white" style={{ background: myColor }}>
@@ -237,7 +245,7 @@ export default function Dots({ net }: BoardProps) {
       </TurnLine>
       <div className="relative flex min-h-0 w-full flex-1 items-center justify-center px-3 pb-1">
         <div
-          className="relative h-full max-h-full w-full max-w-[460px] rounded-[26px] p-2 transition-shadow duration-500"
+          className="relative max-h-full w-full max-w-[460px] rounded-[26px] p-2 transition-shadow duration-500"
           style={{ aspectRatio: `${W} / ${H}`, boxShadow: `0 0 0 2px ${turnColor}55, 0 10px 40px -12px ${turnColor}`, background: 'var(--dots-paper, transparent)' }}
         >
           <svg

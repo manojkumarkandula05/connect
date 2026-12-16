@@ -6,16 +6,21 @@ import { sfx } from './audio';
 import { useSkin } from './skins';
 
 /** Disc sets: the two players' discs, the frame and the holes. Minimal, a little glassy. */
-const DISCS: Record<string, { a: string; b: string; frame: string; hole: string; page: string; ring: string }> = {
-  classic: { a: '#22c55e', b: '#ef4444', frame: 'linear-gradient(160deg,#2a3346,#151b27)', hole: '#0b0f17', page: 'radial-gradient(circle at 50% 30%,#1c2433,#0a0d14)', ring: 'rgba(255,255,255,0.08)' },
-  mono: { a: '#111111', b: '#f2f0ea', frame: 'linear-gradient(160deg,#d9d6cf,#bfbab0)', hole: '#8e897f', page: 'radial-gradient(circle at 50% 30%,#f5f3ee,#dcd8cf)', ring: 'rgba(0,0,0,0.08)' },
-  ocean: { a: '#22d3ee', b: '#6366f1', frame: 'linear-gradient(160deg,#0f2a44,#071526)', hole: '#04101d', page: 'radial-gradient(circle at 50% 30%,#0c2340,#020a14)', ring: 'rgba(34,211,238,0.12)' },
-  sunset: { a: '#fb923c', b: '#e11d48', frame: 'linear-gradient(160deg,#3a1630,#1c0a18)', hole: '#12060f', page: 'radial-gradient(circle at 50% 30%,#3b1530,#120510)', ring: 'rgba(251,146,60,0.12)' },
+const DISCS: Record<string, { a: string; b: string; c: string; d: string; frame: string; hole: string; page: string; ring: string }> = {
+  classic: { a: '#22c55e', b: '#ef4444', c: '#3b82f6', d: '#f59e0b', frame: 'linear-gradient(160deg,#2a3346,#151b27)', hole: '#0b0f17', page: 'radial-gradient(circle at 50% 30%,#1c2433,#0a0d14)', ring: 'rgba(255,255,255,0.08)' },
+  mono: { a: '#111111', b: '#f2f0ea', c: '#8a8a8a', d: '#c2a46b', frame: 'linear-gradient(160deg,#d9d6cf,#bfbab0)', hole: '#8e897f', page: 'radial-gradient(circle at 50% 30%,#f5f3ee,#dcd8cf)', ring: 'rgba(0,0,0,0.08)' },
+  ocean: { a: '#22d3ee', b: '#6366f1', c: '#34d399', d: '#f472b6', frame: 'linear-gradient(160deg,#0f2a44,#071526)', hole: '#04101d', page: 'radial-gradient(circle at 50% 30%,#0c2340,#020a14)', ring: 'rgba(34,211,238,0.12)' },
+  sunset: { a: '#fb923c', b: '#e11d48', c: '#facc15', d: '#a855f7', frame: 'linear-gradient(160deg,#3a1630,#1c0a18)', hole: '#12060f', page: 'radial-gradient(circle at 50% 30%,#3b1530,#120510)', ring: 'rgba(251,146,60,0.12)' },
 };
 
-/** Four Up: drop discs into seven columns, four in a row wins. Moves are column numbers 0–6. */
-const COLS = 7;
-const ROWS = 6;
+/**
+ * Four Up: drop discs into the columns, four in a row wins. Moves are column numbers.
+ * Two players use the classic 7 × 6 board; three get 9 × 7 and four get 10 × 8.
+ */
+let COLS = 7;
+let ROWS = 6;
+const DIMS: Record<number, [number, number]> = { 2: [7, 6], 3: [9, 7], 4: [10, 8] };
+const setDims = (n: number) => ([COLS, ROWS] = DIMS[n] ?? DIMS[2]!);
 type B = number[]; // index r*COLS+c, -1 empty, 0/1 seat
 
 const at = (b: B, r: number, c: number) => (r < 0 || r >= ROWS || c < 0 || c >= COLS ? -2 : b[r * COLS + c]!);
@@ -43,12 +48,17 @@ function winLine(b: B): number[] | null {
 }
 
 function replay(logs: number[][], left: boolean[]) {
+  const n = logs.length;
   const b: B = Array(ROWS * COLS).fill(-1);
-  let turn = 0;
-  const pos = [0, 0];
+  const nextSeat = (t: number) => {
+    for (let k = 1; k <= n; k++) if (!left[(t + k) % n]) return (t + k) % n;
+    return t;
+  };
+  let turn = left[0] ? nextSeat(0) : 0;
+  const pos = logs.map(() => 0);
   let lastCell = -1;
   let line: number[] | null = null;
-  for (let g = 0; g < 50; g++) {
+  for (let g = 0; g < ROWS * COLS + 1; g++) {
     const m = logs[turn]?.[pos[turn]!];
     if (m === undefined) break;
     const r = drop(b, m);
@@ -58,17 +68,52 @@ function replay(logs: number[][], left: boolean[]) {
     lastCell = r * COLS + m;
     line = winLine(b);
     if (line) break;
-    turn = 1 - turn;
+    turn = nextSeat(turn);
   }
   const full = b.every((v) => v !== -1);
-  const quit = left.findIndex((l) => l);
-  const done = !!line || full || quit >= 0;
-  const winners = line ? [b[line[0]!]!] : quit >= 0 && !full ? [1 - quit] : [];
+  const active = logs.map((_, i) => i).filter((i) => !left[i]);
+  const done = !!line || full || active.length <= 1;
+  const winners = line ? [b[line[0]!]!] : active.length === 1 && !full ? active : [];
   return { b, turn, lastCell, line, done, winners };
 }
 
+/** Three or four players: win if possible, block the next players' wins, don't set up a win for them, then build. */
+function aiMulti(b0: B, me: number, n: number): number {
+  const cols = Array.from({ length: COLS }, (_, c) => c).filter((c) => drop(b0, c) >= 0);
+  const wins = (b: B, c: number, who: number) => {
+    const r = drop(b, c);
+    if (r < 0) return false;
+    const x = b.slice();
+    x[r * COLS + c] = who;
+    return winLine(x)?.length ? x[winLine(x)![0]!] === who : false;
+  };
+  for (const c of cols) if (wins(b0, c, me)) return c;
+  for (let k = 1; k < n; k++) for (const c of cols) if (wins(b0, c, (me + k) % n)) return c;
+  let best = cols[0]!;
+  let top = -Infinity;
+  const mid = (COLS - 1) / 2;
+  for (const c of cols) {
+    const r = drop(b0, c);
+    const x = b0.slice();
+    x[r * COLS + c] = me;
+    let v = -Math.abs(c - mid) * 1.5 + Math.random() * 2;
+    // what this disc joins up with
+    for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]] as const)
+      for (let k = -3; k <= 0; k++) {
+        const w = [0, 1, 2, 3].map((j) => at(x, r + dr * (k + j), c + dc * (k + j)));
+        if (w.includes(-2) || !w.includes(me)) continue;
+        if (w.every((q) => q === me || q === -1)) v += [0, 1, 4, 12, 0][w.filter((q) => q === me).length]!;
+      }
+    // never leave a winning spot on top of this disc for someone else
+    if (r > 0) for (let k = 1; k < n; k++) if (wins(x, c, (me + k) % n)) v -= 60;
+    if (v > top) ((top = v), (best = c));
+  }
+  return best;
+}
+
 /** Alpha-beta search with a window-count heuristic. */
-function aiMove(b0: B, me: number): number {
+function aiMove(b0: B, me: number, n = 2): number {
+  if (n > 2) return aiMulti(b0, me, n);
   const order = [3, 2, 4, 1, 5, 0, 6];
   const evalWindow = (w: number[]) => {
     const mine = w.filter((v) => v === me).length;
@@ -133,14 +178,16 @@ function aiMove(b0: B, me: number): number {
 }
 
 export default function FourRow({ net }: BoardProps) {
+  const n = net.seats.length;
+  setDims(n);
   const logs = net.logs as number[][];
-  const st = useMemo(() => replay(logs, net.seats.map((s) => s.left)), [logs, net.seats]);
+  const st = useMemo(() => replay(logs, net.seats.map((s) => s.left)), [logs, net.seats]); // eslint-disable-line react-hooks/exhaustive-deps
   const myTurn = !st.done && st.turn === net.me;
   const D = DISCS[useSkin('fourrow', 'discs')] ?? DISCS.classic!;
-  const colors = [D.a, D.b];
+  const colors = [D.a, D.b, D.c, D.d];
   const [hover, setHover] = useState<number | null>(null);
   const [thump, setThump] = useState(0);
-  useBot(net, st.turn, st.done, () => aiMove(st.b, st.turn), 650);
+  useBot(net, st.turn, st.done, () => (setDims(n), aiMove(st.b, st.turn, n)), 650);
   useResult(net, 'fourrow', st.done, st.winners, resultText(net, st.winners));
 
   // A disc lands: a soft click and the board gives a tiny shiver. Durations match the drop animation.

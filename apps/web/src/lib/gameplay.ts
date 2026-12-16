@@ -47,6 +47,10 @@ export interface Session {
   wantBots?: number;
   max: number;
   min: number;
+  /** Options the host picked (board size…), fixed at the start. */
+  opts?: Record<string, number>;
+  /** Names players chose for this game (otherwise their chat names). */
+  names?: Record<string, string>;
 }
 
 export interface Open {
@@ -94,10 +98,14 @@ const botIds = (seed: number, from: number, n: number) => botNames(seed, n).map(
 /** The player whose device runs the computer players. */
 export const botDriver = (s: Pick<Session, 'players' | 'left'>) => s.players.find((p) => !isBot(p) && !s.left.includes(p));
 
-export function playerName(s: Pick<Session, 'chat'>, userId: string) {
+export function playerName(s: Pick<Session, 'chat'> & { names?: Record<string, string> }, userId: string) {
+  if (s.names?.[userId] && userId !== myId()) return s.names[userId]!;
   if (isBot(userId)) return userId.split(':')[2] ?? 'Player';
   return userId === myId() ? 'You' : memberName(s.chat, userId) || useApp.getState().conversations.find((c) => c.peer === userId)?.name || 'Friend';
 }
+
+/** The name I last chose to play under (shared by every game). */
+const savedName = () => (localStorage.getItem('games.name') ?? '').slice(0, 16);
 
 let lastSent = 0;
 function send(s: Pick<Session, 'chat' | 'group' | 'session' | 'game'>, action: GameContent['action'], extra: { seed?: number; score?: number; data?: string } = {}, id: string = client.newId()) {
@@ -147,11 +155,11 @@ export const games = {
   },
 
   /** Challenges a friend or a group: the invite appears in the chat; the game opens in its lobby. */
-  async challenge(chat: string, id: string) {
+  async challenge(chat: string, id: string, opts?: Record<string, number>) {
     const conv = useApp.getState().conversations.find((c) => c.peer === chat);
     const group = !!conv?.isGroup;
     if (conv?.left) throw new Error('You are no longer a member of this group.');
-    const s = newSession({ session: client.newId(), game: id, seed: randomSeed(), chat, group, host: myId(), inviteId: client.newId() });
+    const s = { ...newSession({ session: client.newId(), game: id, seed: randomSeed(), chat, group, host: myId(), inviteId: client.newId() }), opts, names: savedName() ? { [myId()]: savedName() } : {} };
     const now = Date.now();
     await putMessage({ id: s.inviteId as LocalMessage['id'], peer: chat, fromMe: true, kind: 'game', body: '', sentAt: now, status: 'sending', game: { id, session: s.session, seed: s.seed, host: s.host } });
     await upsertConversation(chat, { lastMessageAt: now, lastPreview: `🎮 ${gameName(id)} challenge`, archived: false });
@@ -168,7 +176,7 @@ export const games = {
     const s = newSession({ session, game: id, seed, chat: m.peer, group: !!conv?.isGroup, host, inviteId: m.id });
     useGames.setState({ open: { id, seed, s } });
     await putMessage({ ...m, game: { ...m.game, status: 'joined' } });
-    await send(s, 'join');
+    await send(s, 'join', savedName() ? { data: JSON.stringify({ name: savedName() }) } : {});
   },
 
   async decline(m: LocalMessage) {
@@ -188,7 +196,22 @@ export const games = {
     const players = [...humans, ...botIds(s.seed, humans.length, Math.max(0, Math.min(bots, s.max - humans.length)))];
     if (players.length < Math.max(2, s.min)) return;
     setS({ players, phase: 'countdown', startsAt: Date.now() + 3000 });
-    void send(s, 'start', { data: JSON.stringify({ players }) });
+    void send(s, 'start', { data: JSON.stringify({ players, opts: s.opts ?? {}, names: s.names ?? {} }) });
+  },
+
+  /** Host: an option for this game (board size…), shared with everyone at the start. */
+  setOpt(key: string, v: number) {
+    setS((x) => ({ opts: { ...x.opts, [key]: v } }));
+  },
+
+  /** The name I want to be called in this game; the host collects everyone's and shares them at the start. */
+  setName(name: string) {
+    const s = gs().open?.s;
+    if (!s) return;
+    const clean = name.trim().slice(0, 16);
+    localStorage.setItem('games.name', clean);
+    setS((x) => ({ names: { ...x.names, [x.me]: clean } }));
+    if (s.host !== s.me && s.phase === 'lobby') void send(s, 'join', { data: JSON.stringify({ name: clean }) });
   },
 
   /** Host: how many computer players to add at the start. */
@@ -370,6 +393,8 @@ export async function onGameContent(rc: ReceivedContent) {
     case 'join': {
       if (!rc.groupId) await markInvite(chat, c.session, { status: 'joined' });
       if (s && s.host === s.me && s.phase === 'lobby') {
+        const name = typeof data.name === 'string' ? data.name.trim().slice(0, 16) : '';
+        if (name) setS((x) => ({ names: { ...x.names, [from]: name } }));
         if (s.joined.includes(from) || s.joined.length >= s.max) return;
         const joined = [...s.joined, from];
         setS({ joined });
@@ -395,7 +420,9 @@ export async function onGameContent(rc: ReceivedContent) {
       if (!s || from !== s.host || s.phase !== 'lobby') return;
       const players = Array.isArray(data.players) ? (data.players as string[]).filter((p) => typeof p === 'string') : [s.host, s.me];
       if (!players.includes(s.me)) return setS({ phase: 'cancelled', reason: 'full', players });
-      setS({ players, phase: 'countdown', startsAt: Date.now() + 3000 });
+      const opts = data.opts && typeof data.opts === 'object' ? Object.fromEntries(Object.entries(data.opts as Record<string, unknown>).filter(([, v]) => typeof v === 'number')) as Record<string, number> : undefined;
+      const names = data.names && typeof data.names === 'object' ? Object.fromEntries(Object.entries(data.names as Record<string, unknown>).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, (v as string).slice(0, 16)])) : undefined;
+      setS({ players, phase: 'countdown', startsAt: Date.now() + 3000, opts, names });
       return;
     }
     case 'score':

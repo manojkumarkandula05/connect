@@ -31,7 +31,16 @@ export interface Net<M = unknown> {
   again(): void;
   /** Alone, in games for more than two: choose how many computer players. */
   setSeats?: (n: number) => void;
+  /** Options picked before the start (board size, tokens…), the same on every device. */
+  opts: Record<string, number>;
+  /** Pass and play: friends share this device, and `me` follows whoever's turn it is. */
+  hotseat?: boolean;
+  /** Games report whose turn it is (pass and play hands the device to them). */
+  onTurn?: (seat: number) => void;
 }
+
+/** An option picked before the start, or its default. */
+export const opt = (net: Pick<Net, 'opts'>, key: string, def: number) => (typeof net.opts?.[key] === 'number' ? net.opts[key]! : def);
 
 export interface BoardProps {
   seed: number;
