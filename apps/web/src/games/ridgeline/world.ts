@@ -5,7 +5,7 @@
  * get exactly the same ground.
  */
 export type V3 = [number, number, number];
-export type BoxKind = 'ground' | 'wall' | 'container' | 'crate' | 'sandbag' | 'rock' | 'tower' | 'stairs' | 'building' | 'roof' | 'pipe';
+export type BoxKind = 'ground' | 'wall' | 'container' | 'crate' | 'sandbag' | 'rock' | 'tower' | 'stairs' | 'building' | 'roof' | 'pipe' | 'shield';
 export interface Box {
   min: V3;
   max: V3;
@@ -404,4 +404,33 @@ export function path(map: MapDef, from: V3, to: V3, maxNodes = 4000): V3[] | nul
   pts.reverse();
   // thin it: keep every 3rd point (the mover steers between them)
   return pts.filter((_, i) => i % 3 === 2 || i === pts.length - 1);
+}
+
+const cellKeys = (b: Box) => {
+  const out: number[] = [];
+  for (let cx = Math.floor(b.min[0] / 4); cx <= Math.floor(b.max[0] / 4); cx++) for (let cz = Math.floor(b.min[2] / 4); cz <= Math.floor(b.max[2] / 4); cz++) out.push((cx + 64) * 256 + (cz + 64));
+  return out;
+};
+/** Adds a box during play (a deployed shield wall); returns its index. */
+export function addBox(map: MapDef, b: Box) {
+  const i = map.boxes.length;
+  map.boxes.push(b);
+  for (const k of cellKeys(b)) {
+    const l = map.cells.get(k);
+    if (l) l.push(i);
+    else map.cells.set(k, [i]);
+  }
+  return i;
+}
+/** Takes a box added with addBox out of play (its slot stays, collapsed, so other indices keep). */
+export function removeBox(map: MapDef, i: number) {
+  const b = map.boxes[i];
+  if (!b) return;
+  for (const k of cellKeys(b)) {
+    const l = map.cells.get(k);
+    const j = l?.indexOf(i) ?? -1;
+    if (l && j >= 0) l.splice(j, 1);
+  }
+  b.min = [0, -50, 0];
+  b.max = [0, -50, 0];
 }

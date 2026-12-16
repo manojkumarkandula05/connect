@@ -56,7 +56,7 @@ export const create: CreateGame = (seed, theme, size) => {
   let focus = { x: 0, y: 0 };
   let flash = 0;
   let beat = 0;
-  let aim: { p: number } | null = null;
+  let aim: { p: number; dx: number; dy: number } | null = null;
   const confetti: { x: number; y: number; vx: number; vy: number; c: string; r: number; vr: number }[] = [];
   const CUP = () => CUPS[skin('cuppong', 'cups')] ?? CUPS.red!;
   const TAB = () => TABLES[skin('cuppong', 'table')] ?? TABLES.wood!;
@@ -68,7 +68,7 @@ export const create: CreateGame = (seed, theme, size) => {
 
   const assist = (err: number, near: number, keep: number) => (Math.abs(err) < near ? err * keep : Math.sign(err) * (near * keep + (Math.abs(err) - near)));
   const RACK_Z = 340 + 1.5 * CUP_R * 1.75;
-  const throwBall = (dx: number, dy: number) => {
+  const launch = (dx: number, dy: number) => {
     const len = Math.hypot(dx, dy);
     const raw = Math.max(0.5, Math.min(1.7, len / (H * 0.32)));
     const T = 0.78;
@@ -90,15 +90,38 @@ export const create: CreateGame = (seed, theme, size) => {
       xT += (best.x - xT) * 0.5;
       zT += (best.z - zT) * 0.5;
     }
-    ball.vz = zT / T;
+    const vz = zT / T;
     // a flick of the wrist: backspin, and a little sidespin from a slanted swipe. Both bend the flight
     // (physics.fly), so the throw allows for it and still arrives where it was aimed, on a curve.
-    ball.spin = -6 - raw * 4;
-    ball.side = Math.max(-3, Math.min(3, (a - a0) * 6));
-    const lift = -ball.spin * 0.5 * Math.abs(ball.vz) * 0.01;
-    const swerve = ball.side * 0.5 * Math.abs(ball.vz) * 0.01;
-    ball.vy = (CUP_H + 4 - ball.y) / T + ((G - lift) * T) / 2;
-    ball.vx = (xT - ball.x) / T - (swerve * T) / 2;
+    const spin = -6 - raw * 4;
+    const side = Math.max(-3, Math.min(3, (a - a0) * 6));
+    const lift = -spin * 0.5 * Math.abs(vz) * 0.01;
+    const swerve = side * 0.5 * Math.abs(vz) * 0.01;
+    return { vz, spin, side, vy: (CUP_H + 4 - ball.y) / T + ((G - lift) * T) / 2, vx: (xT - ball.x) / T - (swerve * T) / 2 };
+  };
+  /** The flight a swipe would give, up to the cups (ring and table bounce included). */
+  const preview = (dx: number, dy: number) => {
+    const b = { ...ball, ...launch(dx, dy) };
+    const pts: { x: number; y: number; z: number }[] = [];
+    let into = false;
+    for (let i = 0; i < 160; i++) {
+      for (let k = 0; k < 4; k++) {
+        const py = b.y;
+        fly(b, 1 / 240, G, 0.5);
+        if (Math.abs(b.x) < TABLE_W && b.z > 0 && b.z < TABLE_Z) bounceFlat(b, 0, BALL, 0.62, 0.35);
+        for (const c of cups) {
+          if (c.sunk) continue;
+          if (py >= CUP_H && b.y < CUP_H && Math.hypot(b.x - c.x, b.z - c.z) < CUP_R - BALL * 0.6) into = true;
+          else ringContact(b, c.x, CUP_H, c.z, CUP_R, BALL + 1.5, 0.5);
+        }
+      }
+      if (i % 2 === 0) pts.push({ x: b.x, y: b.y, z: b.z });
+      if (into || b.y < 0 || b.z > TABLE_Z + 60) break;
+    }
+    return { pts, into };
+  };
+  const throwBall = (dx: number, dy: number) => {
+    Object.assign(ball, launch(dx, dy));
     ball.state = 'flying';
     balls--;
     sfx('whoosh', 0.6);
@@ -129,7 +152,7 @@ export const create: CreateGame = (seed, theme, size) => {
       flash = Math.max(0, flash - rawDt * 2);
       beat += rawDt;
       const pp = input.pointer;
-      aim = ball.state === 'ready' && pp.down && pp.startY !== undefined ? { p: Math.min(1.7, Math.hypot(pp.x - pp.startX!, pp.y - pp.startY!) / (H * 0.32)) } : null;
+      aim = ball.state === 'ready' && pp.down && pp.startY !== undefined ? { p: Math.min(1.7, Math.hypot(pp.x - pp.startX!, pp.y - pp.startY!) / (H * 0.32)), dx: pp.x - pp.startX!, dy: pp.y - pp.startY! } : null;
       for (let i = confetti.length - 1; i >= 0; i--) {
         const q = confetti[i]!;
         q.vy += 260 * rawDt;
@@ -329,6 +352,19 @@ export const create: CreateGame = (seed, theme, size) => {
         g.fillStyle = q.c;
         g.fillRect(-3, -1.5, 6, 3);
         g.restore();
+      }
+      if (aim && aim.dy < -20) {
+        // the predicted arc: green when it drops into a cup
+        const pv = preview(aim.dx, aim.dy);
+        pv.pts.forEach((q, i) => {
+          const sp = proj(q.x, q.y, q.z);
+          g.globalAlpha = Math.max(0.15, 0.95 - i / pv.pts.length);
+          g.fillStyle = pv.into ? '#7dffb0' : '#ffffff';
+          g.beginPath();
+          g.arc(sp.x, sp.y, Math.max(1.1, 3 * sp.k), 0, Math.PI * 2);
+          g.fill();
+        });
+        g.globalAlpha = 1;
       }
       if (aim) {
         const b = proj(ball.x, ball.y, 0);

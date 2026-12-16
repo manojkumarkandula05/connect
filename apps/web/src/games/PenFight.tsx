@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { rng } from './core';
 import { localPoint, opt, SEAT_COLORS, type BoardProps } from './net';
-import { DESK_D, DESK_W, DT, MAX_DRAG, PEN_L, PEN_NAMES, PEN_R, PEN_STYLES, POWER, applyFlick, clonePen, planFlick, predict, resting, simulate, startPens, step, type Flick, type Pen } from './penphysics';
+import { DESK_D, DESK_W, DT, MAX_DRAG, PEN_L, PEN_NAMES, PEN_R, PEN_STYLES, POWER, applyFlick, clonePen, overhang, planFlick, predict, resting, simulate, specOf, startPens, step, type Flick, type Pen, type Rules } from './penphysics';
 import { Players, ResultPanel, TurnLine, resultText, useBot, useResult } from './TableKit';
 import { sfx } from './audio';
 import { addWon, locked, skin } from './skins';
@@ -10,12 +10,19 @@ import { addWon, locked, skin } from './skins';
 /**
  * Pen Duel 3D: take turns flicking your pen to knock the other off the desk. Best of three rounds.
  * A move is the flick plus where both pens ended up (worked out by the player who flicked, so every
- * device shows the same result); the others replay the flick to animate it.
+ * device shows the same result); the others replay the flick to animate it. Each pen handles like the
+ * real thing (weight, grip, how it rolls), so a move also says which pens were on the desk.
  */
 type End = [number, number, number, 0 | 1];
 interface Move extends Flick {
   end: [End, End];
+  /** The kinds of pen the shooter flicked with and against. */
+  k?: [string, string];
+  /** Whether the flicked pen touched the other one. */
+  h?: 0 | 1;
 }
+const KINDS = ['classic', 'fountain', 'neon', 'pencil', 'marker', 'carbon'];
+const kindOk = (k: unknown) => (typeof k === 'string' && KINDS.includes(k) ? k : 'classic');
 const r4 = (v: number) => Math.round(v * 10000) / 10000;
 const toEnd = (p: Pen): End => [r4(p.x), r4(p.z), r4(p.a), p.fell ? 1 : 0];
 const fromEnd = ([x, z, a, f]: End): Pen => ({ x, z, a, vx: 0, vz: 0, w: 0, fell: !!f });
@@ -28,9 +35,17 @@ interface Shot {
   after: Pen[];
   roundOver: boolean;
   next: Pen[];
+  /** Both pens went off in the same flick (the shooter loses the round). */
+  both: boolean;
+  /** Missed the other pen, and the house rule gives the rival two flicks. */
+  bonus: boolean;
 }
 
-function replay(seed: number, logs: Move[][], left: boolean[], WIN = 2) {
+/**
+ * The match from the moves. `kinds` is what this device knows of each seat's pen before they have played;
+ * once a seat has flicked, everyone uses the pen it said it had.
+ */
+function replay(seed: number, logs: Move[][], left: boolean[], WIN: number, kinds0: [string, string], missRule: boolean) {
   const jitter = (round: number) => {
     const R = rng((seed ^ Math.imul(round + 3, 0x45d9f3b)) >>> 0);
     return () => R.next();
@@ -40,10 +55,14 @@ function replay(seed: number, logs: Move[][], left: boolean[], WIN = 2) {
     const vals = Array.from({ length: 8 }, j);
     return startPens(round, (k) => vals[k]!);
   };
+  const kinds: [string, string] = [...kinds0];
+  const known = [false, false];
+  const dress = (ps: Pen[], ks: readonly string[]) => ps.map((p, i) => ({ ...p, k: ks[i] }));
   let round = 0;
   const wins = [0, 0];
-  let pens = startFor(0);
+  let pens = dress(startFor(0), kinds);
   let turn = 0;
+  const extra = [0, 0];
   const pos = [0, 0];
   let n = 0;
   let last: Shot | null = null;
@@ -54,25 +73,36 @@ function replay(seed: number, logs: Move[][], left: boolean[], WIN = 2) {
     pos[turn]!++;
     n++;
     const shooter = turn;
-    const before = pens.map(clonePen);
-    const after = m.end.map(fromEnd);
+    // the pens as the shooter had them (so the animation matches their result exactly)
+    const used: [string, string] = m.k ? [kindOk(m.k[0]), kindOk(m.k[1])] : [kinds[0], kinds[1]];
+    kinds[shooter] = used[shooter]!;
+    known[shooter] = true;
+    if (!known[1 - shooter]) kinds[1 - shooter] = used[1 - shooter]!;
+    const before = dress(pens, used);
+    const after = dress(m.end.map(fromEnd), used);
     let roundOver = false;
+    const both = after[turn]!.fell && after[1 - turn]!.fell;
     if (after[turn]!.fell) ((wins[1 - turn]! += 1), (roundOver = true));
     else if (after[1 - turn]!.fell) ((wins[turn]! += 1), (roundOver = true));
+    let bonus = false;
     if (roundOver) {
       round++;
-      pens = startFor(round);
+      pens = dress(startFor(round), kinds);
       turn = round % 2;
+      extra[0] = extra[1] = 0;
     } else {
-      pens = after;
-      turn = 1 - turn;
+      pens = dress(after, kinds);
+      if (extra[shooter]! > 0) extra[shooter]!--;
+      else turn = 1 - turn;
+      // house rule: a flick that never touches the other pen hands the rival two flicks in a row
+      if (missRule && m.h === 0 && turn !== shooter) ((extra[turn] = 1), (bonus = true));
     }
-    last = { n, seat: shooter, flick: { s: m.s, jx: m.jx, jz: m.jz }, before, after, roundOver, next: pens.map(clonePen) };
+    last = { n, seat: shooter, flick: { s: m.s, jx: m.jx, jz: m.jz }, before, after, roundOver, next: pens.map(clonePen), both, bonus };
   }
   const quit = left.findIndex((l) => l);
   const done = wins[0]! >= WIN || wins[1]! >= WIN || quit >= 0;
   const winners = quit >= 0 ? [1 - quit] : done ? [wins[0]! >= WIN ? 0 : 1] : [];
-  return { round, wins, pens, turn, last, done, winners, n };
+  return { round, wins, pens, turn, last, done, winners, n, kinds, extra: extra[turn]! };
 }
 
 // ---------- 3D scene ----------
@@ -272,7 +302,7 @@ interface Scene {
   dispose(): void;
 }
 
-function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: PenStyle): Scene {
+function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean): Scene {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
   renderer.shadowMap.enabled = true;
@@ -294,7 +324,7 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: 
   sun.position.set(3, 8, 3.5);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 1, far: 20 });
+  Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7, near: 1, far: 22 });
   sun.shadow.bias = -0.0004;
   sun.shadow.radius = 4;
   scene.add(sun);
@@ -339,9 +369,21 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: 
   line.position.y = 0.002;
   scene.add(line);
 
-  // Your pen in your chosen style; the other in the classic style, in its seat colour.
-  const myStyle = (['classic', 'fountain', 'neon', 'pencil', 'marker', 'carbon'].includes(skin('penfight', 'pen')) ? skin('penfight', 'pen') : 'classic') as PenStyle;
-  const pens = [0, 1].map((i) => makePen(SEAT_COLORS[i]!, i === mySeat ? myStyle : rival));
+  // Each pen in its own kind (yours as chosen; theirs as they brought it), in its seat colour.
+  const pens = [0, 1].map((i) => ({ ...makePen(SEAT_COLORS[i]!, 'classic'), style: 'classic' as string }));
+  const dressPen = (i: number, style: string) => {
+    const cur = pens[i]!;
+    if (cur.style === style) return;
+    scene.remove(cur.group);
+    cur.group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      m.geometry?.dispose?.();
+      const mat = m.material as THREE.Material | undefined;
+      mat?.dispose?.();
+    });
+    pens[i] = { ...makePen(SEAT_COLORS[i]!, kindOk(style) as PenStyle), style };
+    scene.add(pens[i]!.group);
+  };
   // Desk props for scale and atmosphere: a notebook, a mug, an eraser, and dust in the lamp light.
   const notebook = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.05, 2), new THREE.MeshStandardMaterial({ color: '#2d4a6b', roughness: 0.8 }));
   notebook.position.set(DESK_W / 2 + 0.9, -3.25, -0.6);
@@ -360,6 +402,28 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: 
   const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: '#fff1d6', size: 0.02, transparent: true, opacity: dark ? 0.5 : 0.3, depthWrite: false }));
   scene.add(dust);
   for (const p of pens) scene.add(p.group);
+  // the flicking fingertip: pulls back while you aim, snaps into the pen when you let go
+  const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 0.22, 6, 14), new THREE.MeshStandardMaterial({ color: '#e0ad86', roughness: 0.7 }));
+  finger.castShadow = true;
+  finger.visible = false;
+  scene.add(finger);
+  const nail = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 8), new THREE.MeshStandardMaterial({ color: '#f3d3c4', roughness: 0.3 }));
+  nail.scale.set(1, 0.4, 1.1);
+  nail.position.set(0, 0.07, 0.11);
+  finger.add(nail);
+  let flickFx: { x: number; z: number; dx: number; dz: number; t: number } | null = null;
+  const strike = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.1, 24), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }));
+  strike.rotation.x = -Math.PI / 2;
+  strike.visible = false;
+  scene.add(strike);
+  const placeFinger = (x: number, z: number, dx: number, dz: number, back: number) => {
+    const L = Math.hypot(dx, dz) || 1;
+    const ux = dx / L, uz = dz / L;
+    finger.position.set(x - ux * (0.2 + back), PEN_R * 1.2, z - uz * (0.2 + back));
+    finger.rotation.set(0, 0, 0);
+    finger.lookAt(x, PEN_R * 1.2, z);
+    finger.rotateX(Math.PI / 2);
+  };
   const arrow = makeArrow();
   scene.add(arrow.g);
   // Aim guide: where your pen will travel (dots), where it meets the other pen (ring), and which way that one goes.
@@ -402,6 +466,7 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: 
   // State drawn each frame
   let view: (Pen & { y: number; vy: number; roll: number; tilt: number; tiltV: number })[] = [];
   const set = (ps: Pen[]) => {
+    ps.forEach((p, i) => dressPen(i, p.k ?? 'classic'));
     view = ps.map((p) => ({ ...p, y: p.fell ? -3.28 + PEN_R : 0, vy: 0, roll: 0, tilt: 0, tiltV: 0 }));
   };
   set(startPens(0, () => 0.5));
@@ -433,8 +498,8 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: 
   ro.observe(host);
 
   const side = mySeat === 1 ? -1 : 1;
-  const camBase = new THREE.Vector3(0, 5.4, 5.0 * side);
-  const look = new THREE.Vector3(0, -0.2, 0.25 * side);
+  const camBase = new THREE.Vector3(0, 6.6, 6.1 * side);
+  const look = new THREE.Vector3(0, -0.25, 0.3 * side);
   let last = performance.now();
   let raf = 0;
   const frame = (now: number) => {
@@ -512,15 +577,46 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: 
     // pens
     view.forEach((v, i) => {
       const p = pens[i]!;
-      p.group.position.set(v.x, PEN_R + (v.fell ? v.y : 0), v.z);
+      const r = specOf(v.k).r;
+      p.group.position.set(v.x, r + (v.fell ? v.y : 0), v.z);
       p.group.rotation.set(0, -v.a, 0);
       p.body.rotation.x = v.roll;
+      // hanging over the edge: the pen teeters, its loose end dipping (wobbling while it still moves)
+      let teeter = 0;
+      if (!v.fell) {
+        const o = overhang(v);
+        if (o > 0) {
+          const endX = v.x + (Math.cos(v.a) * PEN_L) / 2;
+          const endZ = v.z + (Math.sin(v.a) * PEN_L) / 2;
+          const plusOut = Math.abs(endX) > DESK_W / 2 || Math.abs(endZ) > DESK_D / 2;
+          const moving = Math.hypot(v.vx, v.vz) + Math.abs(v.w);
+          teeter = (plusOut ? -1 : 1) * Math.min(0.3, o * 0.35) * (1 + Math.sin(t * 22) * Math.min(0.4, moving));
+        }
+      }
       p.group.rotation.x = v.fell ? v.tilt * 0.3 : 0;
-      p.group.rotation.z = v.fell ? v.tilt : 0;
+      p.group.rotation.z = v.fell ? v.tilt : teeter;
       const ringMat = p.ring.material as THREE.MeshBasicMaterial;
       ringMat.opacity = turn === i && !playing && !v.fell ? 0.35 + Math.sin(t * 4) * 0.25 : Math.max(0, ringMat.opacity - dt * 3);
       p.ring.visible = !v.fell;
     });
+    // the fingertip: following your pull while aiming, then the snap of the flick
+    if (aiming) {
+      const v = view[aiming.seat]!;
+      const len = Math.hypot(aiming.dx, aiming.dz);
+      const sx = v.x + Math.cos(v.a) * aiming.s;
+      const sz = v.z + Math.sin(v.a) * aiming.s;
+      finger.visible = len > 0.05;
+      if (len > 0.05) placeFinger(sx, sz, aiming.dx, aiming.dz, len * 0.4);
+      strike.visible = true;
+      strike.position.set(sx, specOf(v.k).r * 2 + 0.01, sz);
+    } else if (flickFx) {
+      flickFx.t += dt;
+      const k = Math.min(1, flickFx.t / 0.07);
+      placeFinger(flickFx.x, flickFx.z, flickFx.dx, flickFx.dz, 0.45 * (1 - k) - (flickFx.t > 0.07 ? (flickFx.t - 0.07) * 0.8 : 0));
+      finger.visible = flickFx.t < 0.35;
+      strike.visible = false;
+      if (flickFx.t > 0.35) flickFx = null;
+    } else ((finger.visible = false), (strike.visible = false));
     // aim arrow
     if (aiming) {
       const v = view[aiming.seat]!;
@@ -626,6 +722,8 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: 
     play(shot, onDone) {
       set(shot.before);
       const ps = shot.before.map(clonePen);
+      const b = ps[shot.seat]!;
+      flickFx = { x: b.x + Math.cos(b.a) * shot.flick.s, z: b.z + Math.sin(b.a) * shot.flick.s, dx: shot.flick.jx, dz: shot.flick.jz, t: 0 };
       applyFlick(ps[shot.seat]!, shot.flick);
       playing = { pens: ps, t: 0, hitsDone: false, shot, onDone, restT: 0, acc: 0 };
       sfx('flip', 0.6);
@@ -660,10 +758,16 @@ function buildScene(host: HTMLDivElement, mySeat: number, dark: boolean, rival: 
 export default function PenFight({ net, rotated }: BoardProps) {
   const logs = net.logs as Move[][];
   const WIN = opt(net, 'rounds', 2);
-  const st = useMemo(() => replay(net.seed, logs, net.seats.map((s) => s.left), WIN), [net.seed, logs, net.seats, WIN]);
+  const rules: Rules = { edge: opt(net, 'edge', 1) === 2 ? 'overhang' : 'centre' };
+  const missRule = opt(net, 'miss', 0) === 1;
+  const rival = useMemo(() => rivalPen(net.seed), [net.seed]);
+  const myKind = kindOk(skin('penfight', 'pen'));
+  // what this device knows before anyone flicks: your pen, and the computer's (or, online, a plain ballpoint until they play)
+  const kinds0 = useMemo(() => net.seats.map((s, i) => (i === net.me ? myKind : s.bot || net.hotseat ? rival : 'classic')) as [string, string], [net.seats, net.me, myKind, rival, net.hotseat]);
+  const st = useMemo(() => replay(net.seed, logs, net.seats.map((s) => s.left), WIN, kinds0, missRule), [net.seed, logs, net.seats, WIN, kinds0, missRule]);
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<Scene | null>(null);
-  const rival = useMemo(() => rivalPen(net.seed), [net.seed]);
+  const [toast, setToast] = useState<{ k: number; text: string } | null>(null);
   const [meter, setMeter] = useState<{ power: number; spin: number; falls: boolean; hits: boolean } | null>(null);
   // The winner keeps the loser's pen.
   const [taken, setTaken] = useState<string | null>(null);
@@ -675,7 +779,7 @@ export default function PenFight({ net, rotated }: BoardProps) {
 
   useEffect(() => {
     try {
-      scene.current = buildScene(host.current!, net.me, document.documentElement.classList.contains('dark'), rival as PenStyle);
+      scene.current = buildScene(host.current!, net.me, document.documentElement.classList.contains('dark'));
       scene.current.set(st.pens);
       seen.current = st.n;
     } catch (e) {
@@ -691,9 +795,12 @@ export default function PenFight({ net, rotated }: BoardProps) {
     if (!sc || st.n === seen.current || !st.last) return;
     seen.current = st.n;
     setAnimating(true);
-    sc.play(st.last, () => {
+    const shot = st.last;
+    sc.play(shot, () => {
       setAnimating(false);
       setShownRound(st.round);
+      if (shot.both) setToast({ k: Date.now(), text: 'Both pens went over: the flicker loses the round' });
+      else if (shot.bonus) setToast({ k: Date.now(), text: `Missed! ${net.seats[1 - shot.seat]?.name ?? 'Rival'} gets two flicks` });
     });
   }, [st.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -701,12 +808,19 @@ export default function PenFight({ net, rotated }: BoardProps) {
   useEffect(() => scene.current?.setTurn(st.done || animating ? null : st.turn), [st.turn, st.done, animating]);
 
   const shoot = (seat: number, f: Flick): Move => {
-    const { pens } = simulate(st.pens, seat, f);
-    return { s: r4(f.s), jx: r4(f.jx), jz: r4(f.jz), end: [toEnd(pens[0]!), toEnd(pens[1]!)] };
+    const { pens, hits } = simulate(st.pens, seat, f, rules);
+    return { s: r4(f.s), jx: r4(f.jx), jz: r4(f.jz), end: [toEnd(pens[0]!), toEnd(pens[1]!)], k: [st.pens[0]!.k ?? 'classic', st.pens[1]!.k ?? 'classic'], h: hits.length ? 1 : 0 };
   };
-  useBot(net, st.turn, st.done || animating, () => shoot(st.turn, planFlick(st.pens, st.turn, 0.78)), 900, animating);
+  useBot(net, st.turn, st.done || animating, () => shoot(st.turn, planFlick(st.pens, st.turn, 0.78, rules)), 900, animating);
   useEffect(() => {
-    if (st.done && !animating && !net.hotseat && st.winners.includes(net.me) && addWon('penfight', 'pen', rival)) (setTaken(rival), sfx('coin'));
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+  // the winner keeps the loser's pen: the one they actually brought
+  const loserPen = st.kinds[1 - net.me] ?? rival;
+  useEffect(() => {
+    if (st.done && !animating && !net.hotseat && st.winners.includes(net.me) && addWon('penfight', 'pen', loserPen)) (setTaken(loserPen), sfx('coin'));
   }, [st.done, animating]); // eslint-disable-line react-hooks/exhaustive-deps
   useResult(net, 'penfight', st.done, st.winners, `${resultText(net, st.winners)} · ${st.wins[0]}–${st.wins[1]}`);
 
@@ -727,7 +841,11 @@ export default function PenFight({ net, rotated }: BoardProps) {
     const px = pen.x + ax * s;
     const pz = pen.z + az * s;
     if (Math.hypot(w.x - px, w.z - pz) > 0.6) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* not a live pointer */
+    }
     drag.current = { s, x: w.x, z: w.z };
     setHint(false);
   };
@@ -745,7 +863,7 @@ export default function PenFight({ net, rotated }: BoardProps) {
   const onMove = (e: React.PointerEvent) => {
     const a = aimFrom(e);
     if (!a) return;
-    const guide = predict(st.pens, net.me, { s: a.s, jx: a.dx * POWER, jz: a.dz * POWER });
+    const guide = predict(st.pens, net.me, { s: a.s, jx: a.dx * POWER, jz: a.dz * POWER }, rules);
     scene.current?.aim({ seat: net.me, ...a, guide });
     const power = Math.min(1, Math.hypot(a.dx, a.dz) / MAX_DRAG);
     // spin: how far off-centre the pen is struck, and which way round that turns it
@@ -754,7 +872,12 @@ export default function PenFight({ net, rotated }: BoardProps) {
     const spin = (a.s / (PEN_L / 2)) * Math.sign(cross || 1) * Math.min(1, Math.abs(cross) / (Math.hypot(a.dx, a.dz) || 1)) * 1;
     setMeter({ power, spin, falls: guide.falls, hits: !!guide.impact });
     const tick = Math.floor(power * 10);
-    if (tick !== lastTick.current) ((lastTick.current = tick), sfx('tick', 0.15 + power * 0.3));
+    if (tick !== lastTick.current) {
+      const zoneNow = zoneOf(power);
+      if (zoneNow !== zoneOf(lastTick.current / 10)) (sfx('clack', 0.35), navigator.vibrate?.(12));
+      else sfx('tick', 0.15 + power * 0.3);
+      lastTick.current = tick;
+    }
   };
   const onUp = (e: React.PointerEvent) => {
     const a = aimFrom(e);
@@ -778,10 +901,20 @@ export default function PenFight({ net, rotated }: BoardProps) {
         <div className="pointer-events-none absolute bottom-6 left-1/2 w-[min(80vw,300px)] -translate-x-1/2 rounded-2xl bg-black/60 px-4 py-2.5 text-white backdrop-blur">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-white/70">
             <span>Force</span>
-            <span className="tabular-nums text-white">{Math.round(meter.power * 100)}%</span>
+            <span className="tabular-nums text-white">
+              {ZONES[zoneOf(meter.power)]} · {Math.round(meter.power * 100)}%
+            </span>
           </div>
-          <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/15">
+          <div className="relative mt-1 h-2.5 overflow-hidden rounded-full bg-white/15">
             <div className="h-full rounded-full" style={{ width: `${meter.power * 100}%`, background: `linear-gradient(90deg, #4cbb4f, #ffd54a ${60}%, #ff4d4d)`, backgroundSize: `${100 / Math.max(0.05, meter.power)}% 100%` }} />
+            {[0.35, 0.7].map((z) => (
+              <div key={z} className="absolute top-0 h-full w-[2px] bg-black/60" style={{ left: `${z * 100}%` }} />
+            ))}
+          </div>
+          <div className="mt-0.5 flex text-[9.5px] font-semibold uppercase tracking-wider text-white/45">
+            <span className="w-[35%]">Nudge</span>
+            <span className="w-[35%]">Shot</span>
+            <span>Knockout</span>
           </div>
           <div className="mt-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-white/70">
             <span>Spin</span>
@@ -811,9 +944,46 @@ export default function PenFight({ net, rotated }: BoardProps) {
           Winner keeps the loser’s pen · rival brought a {PEN_NAMES[rival]}
         </div>
       )}
-      {myTurn && hint && <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 animate-pulse whitespace-nowrap rounded-full bg-black/65 px-4 py-1.5 text-[13px] font-medium text-white">Press on your pen, pull back, let go</div>}
+      {toast && (
+        <div key={toast.k} className="pointer-events-none absolute left-1/2 top-[30%] -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-4 py-1.5 text-[13px] font-semibold text-white" style={{ animation: 'pop 300ms var(--ease-spring)' }}>
+          {toast.text}
+        </div>
+      )}
+      {!animating && !st.done && !meter && (
+        <div className="pointer-events-none absolute inset-x-2 bottom-2 flex justify-between gap-2">
+          {[net.me, 1 - net.me].map((i) => (
+            <PenCard key={i} kind={st.pens[i]?.k ?? 'classic'} who={i === net.me ? 'Your pen' : `${net.seats[i]?.name ?? 'Rival'}’s pen`} color={SEAT_COLORS[i]!} right={i !== net.me} />
+          ))}
+        </div>
+      )}
+      {myTurn && hint && <div className="pointer-events-none absolute bottom-[86px] left-1/2 -translate-x-1/2 animate-pulse whitespace-nowrap rounded-full bg-black/65 px-4 py-1.5 text-[13px] font-medium text-white">Press on your pen, pull back, let go</div>}
       {st.done && !animating && <ResultPanel net={net} winners={st.winners} detail={`${st.wins[0]} – ${st.wins[1]}${taken ? ` · You took their ${PEN_NAMES[taken]}! Pick it in 🎨` : ''}`} />}
     </div>
   );
 }
 
+const ZONES = ['Nudge', 'Shot', 'Knockout'];
+const zoneOf = (p: number) => (p < 0.35 ? 0 : p < 0.7 ? 1 : 2);
+
+/** A pen's character: how heavy, how grippy, how freely it rolls. */
+function PenCard({ kind, who, color, right }: { kind: string; who: string; color: string; right: boolean }) {
+  const sp = specOf(kind);
+  const bar = (label: string, v: number) => (
+    <div className="flex items-center gap-1.5">
+      <span className="w-[42px] text-white/60">{label}</span>
+      <span className="h-1 flex-1 overflow-hidden rounded-full bg-white/15">
+        <span className="block h-full rounded-full" style={{ width: `${v * 100}%`, background: color }} />
+      </span>
+    </div>
+  );
+  return (
+    <div className={`w-[min(42vw,190px)] rounded-xl bg-black/55 px-2.5 py-1.5 text-[10px] text-white backdrop-blur ${right ? 'text-right' : ''}`}>
+      <div className="text-[9.5px] font-semibold uppercase tracking-wider text-white/55">{who}</div>
+      <div className="truncate text-[12px] font-bold capitalize">{PEN_NAMES[kind] ?? kind}</div>
+      <div className="mb-1 truncate text-white/60">{sp.blurb}</div>
+      {bar('Weight', sp.stats.weight)}
+      {bar('Grip', sp.stats.grip)}
+      {bar('Rolls', sp.stats.roll)}
+    </div>
+  );
+}

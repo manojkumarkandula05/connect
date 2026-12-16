@@ -9,7 +9,8 @@ export type Sfx =
   | 'tap' | 'jump' | 'land' | 'coin' | 'hit' | 'boom' | 'pop' | 'win' | 'lose' | 'level' | 'whoosh'
   | 'bounce' | 'swish' | 'rim' | 'place' | 'roll' | 'capture' | 'tick' | 'power' | 'error' | 'clack'
   | 'splash' | 'zap' | 'flip' | 'match' | 'draw' | 'cheer' | 'thud' | 'turn' | 'card' | 'shuffle' | 'step' | 'crowd'
-  | 'rifle' | 'sniper' | 'shotgun' | 'pistol' | 'reload' | 'bolt' | 'empty' | 'hitmark' | 'headshot' | 'ricochet' | 'distant';
+  | 'rifle' | 'sniper' | 'shotgun' | 'pistol' | 'reload' | 'bolt' | 'empty' | 'hitmark' | 'headshot' | 'ricochet' | 'distant'
+  | 'explode' | 'pin' | 'wall' | 'knock' | 'revive' | 'armor';
 
 type Inst = 'square' | 'triangle' | 'sawtooth' | 'sine' | 'pluck' | 'bell' | 'pad' | 'epiano' | 'brass' | 'strings';
 interface Recipe {
@@ -511,6 +512,12 @@ export function sfx(name: Sfx, amount = 1): void {
     case 'hitmark': tone(2600, 2400, 0.035, 0.22, 'sine'); break;
     case 'headshot': (tone(3200, 3000, 0.05, 0.3, 'sine'), tone(1600, 1500, 0.08, 0.2, 'sine', t + 0.04)); break;
     case 'ricochet': tone(3000, 900, 0.22, 0.12, 'sine'); break;
+    case 'explode': (tone(90, 22, 1.1, 1, 'sine'), hiss(30, 2600, 1.2, 0.8, t, 120), hiss(1500, 7000, 0.12, 0.4)); break;
+    case 'pin': (tone(2400, 2200, 0.05, 0.25, 'square'), tone(1600, 1500, 0.06, 0.2, 'triangle', t + 0.06)); break;
+    case 'wall': (tone(300, 520, 0.25, 0.35, 'triangle'), hiss(2000, 8000, 0.3, 0.25, t, 6000), tone(160, 120, 0.2, 0.4, 'sine', t + 0.05)); break;
+    case 'knock': (tone(220, 90, 0.35, 0.5, 'sawtooth'), tone(140, 60, 0.4, 0.45, 'sine', t + 0.05)); break;
+    case 'revive': (tone(440, 660, 0.15, 0.3, 'triangle'), tone(660, 990, 0.2, 0.3, 'triangle', t + 0.14)); break;
+    case 'armor': (tone(1800, 900, 0.08, 0.3, 'square'), hiss(3000, 9000, 0.06, 0.2)); break;
     case 'distant': (hiss(150, 1500, 0.4, 0.22, t, 300), tone(80, 40, 0.3, 0.2, 'sine')); break;
   }
 }

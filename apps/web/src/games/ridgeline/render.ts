@@ -200,10 +200,19 @@ export interface ShotFx {
   w: WeaponId;
 }
 
+/** Things that come and go during a round: shield walls, grenades in flight, the throw preview. */
+export interface WorldFx {
+  shields: { id: string; min: V3; max: V3; hp: number; team: 0 | 1 }[];
+  nades: { id: string; x: number; y: number; z: number }[];
+  arc: V3[] | null;
+}
 export interface View {
-  frame(dt: number, me: Fighter | null, fighters: Fighter[], cam: { x: number; y: number; z: number; yaw: number; pitch: number; zoom: number; thirdPerson: boolean }, vm: { reload: number; draw: number; recoil: number; moving: number; heal: boolean }): void;
+  frame(dt: number, me: Fighter | null, fighters: Fighter[], cam: { x: number; y: number; z: number; yaw: number; pitch: number; zoom: number; thirdPerson: boolean }, vm: { reload: number; draw: number; recoil: number; moving: number; heal: boolean }, world: WorldFx): void;
   shot(fx: ShotFx): void;
   hit(at: V3, head: boolean): void;
+  boom(at: V3): void;
+  /** Screen position (pixels in the host) of a world point, or null when behind the camera. */
+  project(at: V3): { x: number; y: number } | null;
   resize(): void;
   dispose(): void;
 }
@@ -421,7 +430,12 @@ export function buildView(host: HTMLElement, map: MapDef, names: string[], myTea
     const tag = nameTag(names[i] ?? '', TEAM_COLORS[team]);
     tag.position.y = 2.15;
     m.root.add(tag);
-    return { ...m, tag, team, fall: 0 };
+    const down = nameTag('KNOCKED', '#ff6b6b');
+    down.position.y = 1.25;
+    down.scale.set(0.9, 0.225, 1);
+    down.visible = false;
+    m.root.add(down);
+    return { ...m, tag, team, fall: 0, lie: 0, down };
   };
   const models = names.map((_, i) => makeModel(i, (i % 2) as 0 | 1));
   const disposeModel = (m: (typeof models)[number]) => {
@@ -469,7 +483,7 @@ export function buildView(host: HTMLElement, map: MapDef, names: string[], myTea
   // tracers, impact puffs and marks
   const tracers: { line: THREE.Line; life: number }[] = [];
   const tracerMat = new THREE.LineBasicMaterial({ color: '#ffe2a0', transparent: true, opacity: 0.9 });
-  const PUFFS = 160;
+  const PUFFS = 360;
   const puffGeo = new THREE.BufferGeometry();
   const puffPos = new Float32Array(PUFFS * 3).fill(-999);
   const puffVel = new Float32Array(PUFFS * 3);
@@ -498,6 +512,35 @@ export function buildView(host: HTMLElement, map: MapDef, names: string[], myTea
   const spark = new THREE.Color('#ffd27a');
   const red = new THREE.Color('#b3261e');
 
+  // shield walls, grenades, the throw arc, explosions
+  const shieldMats = [0, 1].map((t) => {
+    const c = new THREE.Color(TEAM_COLORS[t as 0 | 1]);
+    return new THREE.MeshStandardMaterial({ color: c.clone().lerp(new THREE.Color('#dff6ff'), 0.55), emissive: c, emissiveIntensity: 0.25, roughness: 0.25, metalness: 0.1, transparent: true, opacity: 0.88 });
+  });
+  const shieldMeshes = new Map<string, { mesh: THREE.Mesh; born: number }>();
+  const nadeGeo = new THREE.SphereGeometry(0.09, 10, 8);
+  const nadeMat = new THREE.MeshStandardMaterial({ color: '#3b4a2a', roughness: 0.6, metalness: 0.4 });
+  const nadeMeshes = new Map<string, THREE.Mesh>();
+  const ARC = 140;
+  const arcGeo = new THREE.BufferGeometry();
+  const arcPos = new Float32Array(ARC * 3).fill(-999);
+  arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPos, 3));
+  const arc = new THREE.Points(arcGeo, new THREE.PointsMaterial({ color: '#fff3b0', size: 0.12, transparent: true, opacity: 0.85, depthWrite: false }));
+  arc.frustumCulled = false;
+  scene.add(arc);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.0, 1, 40), new THREE.MeshBasicMaterial({ color: '#ff5a3c', transparent: true, opacity: 0.25, depthWrite: false, side: THREE.DoubleSide }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.visible = false;
+  scene.add(ring);
+  const blasts: { s: THREE.Sprite; life: number }[] = [];
+  const fire = new THREE.Color('#ffb347');
+  const smoke = new THREE.Color('#5b5550');
+  const muzzle = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  muzzle.scale.setScalar(0.6);
+  muzzle.visible = false;
+  scene.add(muzzle);
+  let muzzleT = 0;
+
   const resize = () => {
     const w = host.clientWidth || 1;
     const h = host.clientHeight || 1;
@@ -513,7 +556,7 @@ export function buildView(host: HTMLElement, map: MapDef, names: string[], myTea
 
   const tmp = new THREE.Vector3();
   return {
-    frame(dt, me, fighters, cam, vm) {
+    frame(dt, me, fighters, cam, vm, world) {
       camera.position.set(cam.x, cam.y, cam.z);
       camera.rotation.set(cam.pitch, cam.yaw, 0);
       const fov = 74 / cam.zoom;
@@ -535,21 +578,27 @@ export function buildView(host: HTMLElement, map: MapDef, names: string[], myTea
         m.root.position.set(f.x, f.y, f.z);
         m.root.rotation.y = f.yaw;
         const speed = Math.hypot(f.vx, f.vz);
-        const swing = Math.sin(f.stride * 2.2) * Math.min(0.7, speed * 0.14);
-        m.L.thigh.rotation.x = swing + (f.crouch ? -1.1 : 0);
-        m.R.thigh.rotation.x = -swing + (f.crouch ? -0.6 : 0);
-        m.L.knee.rotation.x = Math.max(0, -swing) * 1.2 + (f.crouch ? 1.6 : 0);
-        m.R.knee.rotation.x = Math.max(0, swing) * 1.2 + (f.crouch ? 1.1 : 0);
-        m.hips.position.y = f.crouch ? 0.6 : 0.92 + Math.abs(Math.cos(f.stride * 2.2)) * Math.min(0.05, speed * 0.01);
-        m.arms.rotation.x = f.pitch * 0.9;
-        m.head.rotation.x = f.pitch * 0.4;
+        const flat = f.prone || f.down;
+        // lying down (prone, or knocked and crawling) eases in; legs straighten and arms reach forward
+        m.lie += ((flat ? 1 : 0) - m.lie) * Math.min(1, dt * 9);
+        const swing = Math.sin(f.stride * 2.2) * Math.min(flat ? 0.35 : 0.7, speed * (flat ? 0.5 : 0.14));
+        const cr = f.crouch ? 1 : 0;
+        m.L.thigh.rotation.x = swing - cr * 1.1;
+        m.R.thigh.rotation.x = -swing - cr * 0.6;
+        m.L.knee.rotation.x = (Math.max(0, -swing) * 1.2 + cr * 1.6) * (1 - m.lie) + (f.down ? 0.9 : 0);
+        m.R.knee.rotation.x = (Math.max(0, swing) * 1.2 + cr * 1.1) * (1 - m.lie) + (f.down ? 0.4 : 0);
+        m.hips.position.y = f.crouch ? 0.6 : 0.92 + Math.abs(Math.cos(f.stride * 2.2)) * Math.min(0.05, speed * 0.01) * (1 - m.lie);
+        m.arms.rotation.x = f.down ? 1.3 + Math.sin(f.stride * 2.2) * 0.3 : f.pitch * 0.9 + m.lie * 1.5;
+        m.gun.visible = !f.down;
+        m.head.rotation.x = f.pitch * 0.4 + m.lie * 1.35;
         m.torso.rotation.x = f.crouch ? 0.25 : 0;
-        // falling when hit dead, standing back up at a new round
+        // falling when out of the round, standing back up at a new round
         m.fall += ((f.alive ? 0 : 1) - m.fall) * Math.min(1, dt * (f.alive ? 20 : 5));
-        m.body.rotation.x = -m.fall * 1.45;
-        m.body.position.y = -m.fall * 0.15;
-        m.tag.visible = f.alive && (f.team === myTeam || !!(me && Math.hypot(f.x - me.x, f.z - me.z) < 30));
-        m.tag.position.y = f.crouch ? 1.6 : 2.15;
+        m.body.rotation.x = -m.lie * 1.5 * (1 - m.fall) + m.fall * 1.45;
+        m.body.position.y = m.lie * 0.16 - m.fall * 0.15;
+        m.tag.visible = f.alive && !(me && f.i === me.i) && (f.team === myTeam || !!(me && Math.hypot(f.x - me.x, f.z - me.z) < 30));
+        m.tag.position.y = flat ? 0.9 : f.crouch ? 1.6 : 2.15;
+        m.down.visible = f.down;
       }
 
       // first-person weapon
@@ -587,6 +636,69 @@ export function buildView(host: HTMLElement, map: MapDef, names: string[], myTea
       flash.visible = flashT > 0;
       flash.material.rotation = Math.random() * 6;
       flashLight.intensity = flashT > 0 ? 18 : 0;
+
+      // shield walls (rise up when placed, crack and fade as they weaken)
+      const live = new Set<string>();
+      for (const sh of world.shields) {
+        live.add(sh.id);
+        let e = shieldMeshes.get(sh.id);
+        if (!e) {
+          const g = new THREE.BoxGeometry(sh.max[0] - sh.min[0], sh.max[1] - sh.min[1], sh.max[2] - sh.min[2]);
+          const mesh = new THREE.Mesh(g, shieldMats[sh.team]!.clone());
+          mesh.castShadow = mesh.receiveShadow = true;
+          mesh.position.set((sh.min[0] + sh.max[0]) / 2, (sh.min[1] + sh.max[1]) / 2, (sh.min[2] + sh.max[2]) / 2);
+          scene.add(mesh);
+          e = { mesh, born: 0 };
+          shieldMeshes.set(sh.id, e);
+          burst([mesh.position.x, sh.min[1] + 0.1, mesh.position.z], [0, 1, 0], new THREE.Color('#e8fbff'), 14, 2.5);
+        }
+        e.born = Math.min(1, e.born + dt * 5);
+        e.mesh.scale.y = 0.05 + e.born * 0.95;
+        e.mesh.position.y = sh.min[1] + ((sh.max[1] - sh.min[1]) * e.mesh.scale.y) / 2;
+        (e.mesh.material as THREE.MeshStandardMaterial).opacity = 0.45 + 0.43 * Math.min(1, sh.hp / 450);
+      }
+      for (const [id, e] of shieldMeshes)
+        if (!live.has(id)) {
+          burst([e.mesh.position.x, e.mesh.position.y, e.mesh.position.z], [0, 0.5, 0], new THREE.Color('#dff6ff'), 22, 4);
+          scene.remove(e.mesh);
+          e.mesh.geometry.dispose();
+          (e.mesh.material as THREE.Material).dispose();
+          shieldMeshes.delete(id);
+        }
+      // grenades in flight
+      const flying = new Set<string>();
+      for (const n of world.nades) {
+        flying.add(n.id);
+        let mesh = nadeMeshes.get(n.id);
+        if (!mesh) ((mesh = new THREE.Mesh(nadeGeo, nadeMat)), (mesh.castShadow = true), scene.add(mesh), nadeMeshes.set(n.id, mesh));
+        mesh.position.set(n.x, n.y, n.z);
+        mesh.rotation.x += dt * 9;
+      }
+      for (const [id, mesh] of nadeMeshes) if (!flying.has(id)) (scene.remove(mesh), nadeMeshes.delete(id));
+      // the throw arc, with the blast radius where it lands
+      if (world.arc && world.arc.length) {
+        for (let i = 0; i < ARC; i++) {
+          const q = world.arc[i];
+          arcPos.set(q ? q : [0, -999, 0], i * 3);
+        }
+        arcGeo.attributes.position!.needsUpdate = true;
+        arc.visible = true;
+        const end = world.arc[world.arc.length - 1]!;
+        ring.visible = true;
+        ring.position.set(end[0], Math.max(0.03, end[1] - 0.05), end[2]);
+        ring.scale.setScalar(7);
+      } else arc.visible = ring.visible = false;
+      // explosions
+      for (let i = blasts.length - 1; i >= 0; i--) {
+        const b = blasts[i]!;
+        b.life -= dt;
+        b.s.scale.setScalar(2 + (1 - b.life / 0.45) * 7);
+        b.s.material.opacity = Math.max(0, b.life / 0.45);
+        if (b.life <= 0) (scene.remove(b.s), b.s.material.dispose(), blasts.splice(i, 1));
+      }
+      muzzleT -= dt;
+      muzzle.visible = muzzleT > 0;
+      muzzle.material.rotation = Math.random() * 6;
 
       // tracers
       for (let i = tracers.length - 1; i >= 0; i--) {
@@ -627,12 +739,18 @@ export function buildView(host: HTMLElement, map: MapDef, names: string[], myTea
         kick = 1;
         flashLight.position.set(camera.position.x, camera.position.y, camera.position.z);
       }
-      // tracer from the muzzle (roughly: a little below and right of the eye) to each end
+      // tracer from the muzzle (a little right of and below the eye, along the shot) to each end
       const from = new THREE.Vector3(...fx.from);
-      if (fx.mine) {
+      const end0 = fx.ends[0] ? new THREE.Vector3(...fx.ends[0]) : from.clone();
+      const dir = end0.clone().sub(from).normalize();
+      const right = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+      if (fx.mine && shownGun) {
         tmp.set(0.18, -0.15, -0.6).applyEuler(camera.rotation);
         from.add(tmp);
       } else {
+        from.addScaledVector(dir, 0.75).addScaledVector(right, 0.2).add(new THREE.Vector3(0, -0.12, 0));
+        muzzle.position.copy(from);
+        muzzleT = 0.05;
         flashLight.position.copy(from);
         flashLight.intensity = 10;
         flashT = Math.max(flashT, 0.03);
@@ -653,6 +771,22 @@ export function buildView(host: HTMLElement, map: MapDef, names: string[], myTea
         mk.position.set(im.at[0] + im.n[0] * 0.01, im.at[1] + im.n[1] * 0.01, im.at[2] + im.n[2] * 0.01);
         mk.lookAt(im.at[0] + im.n[0], im.at[1] + im.n[1], im.at[2] + im.n[2]);
       }
+    },
+    boom(at) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+      s.position.set(at[0], at[1] + 0.6, at[2]);
+      scene.add(s);
+      blasts.push({ s, life: 0.45 });
+      burst(at, [0, 1, 0], fire, 40, 7);
+      burst(at, [0, 1, 0], smoke, 40, 3.5);
+      burst(at, [0, 1, 0], dust, 30, 5);
+      flashLight.position.set(at[0], at[1] + 1, at[2]);
+      flashT = 0.12;
+    },
+    project(at) {
+      tmp.set(at[0], at[1], at[2]).project(camera);
+      if (tmp.z > 1) return null;
+      return { x: ((tmp.x + 1) / 2) * host.clientWidth, y: ((1 - tmp.y) / 2) * host.clientHeight };
     },
     hit(at, head) {
       burst(at, [0, 0.4, 0], red, head ? 10 : 6, head ? 2.4 : 1.6);

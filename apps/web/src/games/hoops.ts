@@ -60,7 +60,8 @@ export const create: CreateGame = (seed, theme, size) => {
 
   /** Swipe to shot, with a forgiving assist: near-misses in power or direction are pulled toward the basket. */
   const assist = (err: number, near: number, keep: number) => (Math.abs(err) < near ? err * keep : Math.sign(err) * (near * keep + (Math.abs(err) - near)));
-  const shoot = (dx: number, dy: number) => {
+  /** The ball's launch for a swipe, without throwing it (the aim preview uses it too). */
+  const launch = (dx: number, dy: number) => {
     const len = Math.hypot(dx, dy);
     const raw = Math.max(0.55, Math.min(1.7, len / (H * 0.34)));
     const p = 1 + assist(raw - 1, 0.28, 0.12);
@@ -70,12 +71,31 @@ export const create: CreateGame = (seed, theme, size) => {
     const a0 = Math.atan2(hs.x - bs.x, bs.y - hs.y);
     const a = Math.atan2(dx, -dy);
     const xT = hoopX + assist((a - a0) * 320, 46, 0.3);
-    ball.vz = (ZH * p) / T;
-    ball.spin = -8 - p * 4;
+    const vz = (ZH * p) / T;
+    const spin = -8 - p * 4;
     // backspin lifts the ball a little in flight (see physics.fly); aim for the gravity that is left
-    const lift = -ball.spin * 0.6 * Math.abs(ball.vz) * 0.01;
-    ball.vy = (YH - ball.y) / T + ((G - lift) * T) / 2 + (p - 1) * 160;
-    ball.vx = (xT - ball.x) / T;
+    const lift = -spin * 0.6 * Math.abs(vz) * 0.01;
+    return { vx: (xT - ball.x) / T, vy: (YH - ball.y) / T + ((G - lift) * T) / 2 + (p - 1) * 160, vz, spin };
+  };
+  /** Where a swipe would send the ball: the same flight, rim and backboard as the real throw. */
+  const preview = (dx: number, dy: number) => {
+    const v = launch(dx, dy);
+    const b = { ...ball, ...v };
+    const pts: { x: number; y: number; z: number; hit: boolean }[] = [];
+    let hit = false;
+    for (let i = 0; i < 200; i++) {
+      for (let k = 0; k < 4; k++) {
+        fly(b, 1 / 240, G, 0.6);
+        if (ringContact(b, hoopX, YH, ZH, RIM, BALL + 2, 0.55) < 0) hit = true;
+        if (b.z < BOARD_Z + 12 && Math.abs(b.x - hoopX) < 80 && b.y > YH - 26 && b.y < YH + 104 && wallZ(b, BOARD_Z, BALL, 0.55)) hit = true;
+      }
+      if (i % 3 === 0) pts.push({ x: b.x, y: b.y, z: b.z, hit });
+      if (b.y < BALL || (hit && pts.length > 2 && pts.filter((q) => q.hit).length > 5)) break;
+    }
+    return pts;
+  };
+  const shoot = (dx: number, dy: number) => {
+    Object.assign(ball, launch(dx, dy));
     ball.state = 'flying';
     trail.length = 0;
     sfx('whoosh', 0.7);
@@ -391,6 +411,19 @@ export const create: CreateGame = (seed, theme, size) => {
         const b = proj(ball.x, ball.y, 0);
         g.globalAlpha = 0.45 + Math.sin(now * 5) * 0.25;
         text(g, '↑ SWIPE UP', b.x, b.y + 40, 10, '#fff', 'center');
+        g.globalAlpha = 1;
+      }
+      if (aim && aim.y < -24) {
+        // the predicted arc: dotted, fading out, brighter where it would touch the rim or board
+        const pts = preview(aim.x, aim.y);
+        pts.forEach((q, i) => {
+          const sp = proj(q.x, q.y, q.z);
+          g.globalAlpha = Math.max(0.12, 0.9 - i / pts.length);
+          g.fillStyle = q.hit ? '#ffd166' : '#ffffff';
+          g.beginPath();
+          g.arc(sp.x, sp.y, Math.max(1.2, 3.2 * sp.k), 0, Math.PI * 2);
+          g.fill();
+        });
         g.globalAlpha = 1;
       }
       if (aim && aim.y < -10) {
