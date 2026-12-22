@@ -167,10 +167,33 @@ describe('sessions and devices', () => {
     const first = await request(srv.url).post('/api/v1/auth/refresh').send({ refreshToken: result.refreshToken }).expect(201);
     expect(first.body.refreshToken).not.toBe(result.refreshToken);
     // Replaying the old token = theft signal: it fails AND the new token is revoked too.
+    await srv.db.query("UPDATE refresh_tokens SET used_at = now() - interval '61 seconds' WHERE used_at IS NOT NULL AND device_id = $1", [result.deviceId]);
     await request(srv.url).post('/api/v1/auth/refresh').send({ refreshToken: result.refreshToken }).expect(401);
     await request(srv.url).post('/api/v1/auth/refresh').send({ refreshToken: first.body.refreshToken }).expect(401);
     const { rows } = await srv.db.query<{ action: string }>("SELECT action FROM audit_log WHERE action = 'auth.refresh_reuse'");
     expect(rows.length).toBeGreaterThan(0);
+  });
+
+  const renew = (refreshToken: string) => request(srv.url).post('/api/v1/auth/refresh').send({ refreshToken });
+
+  it('stays signed in when the answer to a renewal was lost, even twice', async () => {
+    const { result } = await signIn(srv);
+    const lost = await renew(result.refreshToken).expect(201);
+    const lost2 = await renew(result.refreshToken).expect(201);
+    const got = await renew(result.refreshToken).expect(201);
+    const next = await renew(got.body.refreshToken).expect(201);
+    // Whoever turns up with a lost token is not the device: everything is revoked.
+    await renew(lost2.body.refreshToken).expect(401);
+    await renew(next.body.refreshToken).expect(401);
+    await renew(lost.body.refreshToken).expect(401);
+  });
+
+  it('gives no second chance once the new token has been used', async () => {
+    const { result } = await signIn(srv);
+    const first = await renew(result.refreshToken).expect(201);
+    const second = await renew(first.body.refreshToken).expect(201);
+    await renew(result.refreshToken).expect(401);
+    await renew(second.body.refreshToken).expect(401);
   });
 
   it('keeps multiple devices signed in simultaneously and notifies of new logins', async () => {

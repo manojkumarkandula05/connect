@@ -12,10 +12,16 @@ export interface AccessClaims {
 
 export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
+const REFRESH_RETRY_SEC = 60;
+
 /**
  * Short-lived JWT access tokens + rotating opaque refresh tokens.
  * Refresh tokens are stored only as SHA-256 hashes. Re-use of a rotated
  * refresh token is treated as theft: the whole token family is revoked.
+ *
+ * One exception: when the answer to a renewal is lost on a bad connection, the device still has the old token.
+ * For REFRESH_RETRY_SEC it may renew with it again, but only while the replacement was never used. The lost
+ * replacement is cancelled then, so anyone presenting it later still sets off the theft check.
  */
 @Injectable()
 export class TokenService {
@@ -58,21 +64,35 @@ export class TokenService {
   /** Returns new tokens, or `reuse` when a rotated token was presented again. */
   async rotate(refreshToken: string): Promise<{ tokens: AuthTokens; userId: string; deviceId: string } | { error: 'invalid' | 'reuse'; deviceId?: string; userId?: string }> {
     return this.db.transaction(async (tx) => {
-      const { rows } = await tx.query<{ id: string; device_id: string; family_id: string; used_at: Date | null; revoked_at: Date | null; expired: boolean; user_id: string; device_revoked: Date | null }>(
-        `SELECT t.id, t.device_id, t.family_id, t.used_at, t.revoked_at, t.expires_at < now() AS expired, d.user_id, d.revoked_at AS device_revoked
+      const { rows } = await tx.query<{ id: string; device_id: string; family_id: string; used_at: Date | null; revoked_at: Date | null; expired: boolean; user_id: string; device_revoked: Date | null; recent: boolean | null }>(
+        `SELECT t.id, t.device_id, t.family_id, t.used_at, t.revoked_at, t.expires_at < now() AS expired, d.user_id, d.revoked_at AS device_revoked,
+                t.used_at > now() - ($2 || ' seconds')::interval AS recent
            FROM refresh_tokens t JOIN devices d ON d.id = t.device_id WHERE t.token_hash = $1 FOR UPDATE OF t`,
-        [sha256(refreshToken)],
+        [sha256(refreshToken), String(REFRESH_RETRY_SEC)],
       );
       const t = rows[0];
       if (!t || t.revoked_at || t.expired || t.device_revoked) return { error: 'invalid' as const };
-      if (t.used_at) {
+      if (t.used_at && !(t.recent && (await this.cancelUnused(t, tx)))) {
         await tx.query('UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1', [t.family_id]);
         return { error: 'reuse' as const, deviceId: t.device_id, userId: t.user_id };
       }
-      await tx.query('UPDATE refresh_tokens SET used_at = now() WHERE id = $1', [t.id]);
+      await tx.query('UPDATE refresh_tokens SET used_at = COALESCE(used_at, now()) WHERE id = $1', [t.id]);
       const tokens = await this.issue(t.user_id, t.device_id, t.family_id, tx);
       return { tokens, userId: t.user_id, deviceId: t.device_id };
     });
+  }
+
+  /** Cancels the replacement of a renewed token. False when that replacement was already used, so it did arrive. */
+  private async cancelUnused(t: { id: string; family_id: string }, tx: Pick<Db, 'query'>) {
+    const { rows } = await tx.query<{ id: string; used: boolean }>(
+      `SELECT n.id, COALESCE(n.used_at > 'epoch', false) AS used FROM refresh_tokens n JOIN refresh_tokens o ON o.id = $1
+        WHERE n.family_id = $2 AND n.id <> o.id AND n.created_at >= o.used_at FOR UPDATE OF n`,
+      [t.id, t.family_id],
+    );
+    if (rows.some((r) => r.used)) return false;
+    // "Used" long ago: presenting it from now on counts as theft.
+    for (const r of rows) await tx.query(`UPDATE refresh_tokens SET used_at = 'epoch' WHERE id = $1`, [r.id]);
+    return true;
   }
 
   async revokeDevice(deviceId: string, q: Pick<Db, 'query'> = this.db) {

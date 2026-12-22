@@ -99,6 +99,27 @@ describe('sending never loses a message', () => {
 });
 
 describe('several tabs of one device', () => {
+  it('stay signed in when the answer to a renewal gets lost', async () => {
+    const { client, result } = await signIn(srv);
+    const signedOut: string[] = [];
+    client.on('signedOut', ({ reason }) => signedOut.push(reason));
+    const real = globalThis.fetch;
+    let lost = 0;
+    globalThis.fetch = async (input, init) => {
+      const res = await real(input, init);
+      if (String(input).endsWith('/auth/refresh') && !lost++) throw new TypeError('connection lost');
+      return res;
+    };
+    try {
+      await (client as unknown as { refresh(): Promise<boolean> }).refresh();
+      expect(lost).toBe(2);
+      expect((await client.me()).id).toBe(result.user.id);
+      expect(signedOut).toEqual([]);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
   it('renew the session together without being signed out', async () => {
     const short = await startServer({ env: { ACCESS_TOKEN_TTL_SEC: '1' } });
     try {

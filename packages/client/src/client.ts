@@ -244,7 +244,7 @@ export class ConnectClient extends Emitter<Events> {
 
   private refresh(): Promise<boolean> {
     if (!this.session) return Promise.resolve(false);
-    const job = async () => {
+    const attempt = async (): Promise<boolean | 'no answer'> => {
       // Another tab may have renewed it already. A refresh token works once: using it again would look like theft and sign us out.
       const stored = await this.kv.get<Session>('session');
       if (stored && this.session && stored.deviceId === this.session.deviceId && stored.refreshToken !== this.session.refreshToken) {
@@ -252,13 +252,26 @@ export class ConnectClient extends Emitter<Events> {
         if (stored.accessExpiresAt > Date.now() + 10_000) return true;
       }
       if (!this.session) return false;
+      const abort = new AbortController();
+      const t = setTimeout(() => abort.abort(), 12_000);
       try {
-        const tokens = await this.api<AuthTokens>('/auth/refresh', { body: { refreshToken: this.session.refreshToken }, auth: false });
+        const tokens = await this.api<AuthTokens>('/auth/refresh', { body: { refreshToken: this.session.refreshToken }, auth: false, signal: abort.signal });
         await this.saveSession({ ...this.session, ...tokens });
         return true;
       } catch (e) {
         if (e instanceof ApiRequestError && e.status === 401) await this.localSignOut('Your session has expired. Please sign in again.');
-        return false;
+        return abort.signal.aborted || (e instanceof ApiRequestError && e.status === 0) ? 'no answer' : false;
+      } finally {
+        clearTimeout(t);
+      }
+    };
+    // Without an answer the server may have renewed it all the same. It accepts the old token once more for a minute, so ask again soon.
+    const job = async () => {
+      for (let tries = 1; ; tries++) {
+        const r = await attempt();
+        if (r !== 'no answer') return r;
+        if (tries === 3) return false;
+        await new Promise((r) => setTimeout(r, 700 * tries));
       }
     };
     this.refreshing ??= (this.opts.exclusive ? this.opts.exclusive('refresh', job) : job()).finally(() => (this.refreshing = undefined));
