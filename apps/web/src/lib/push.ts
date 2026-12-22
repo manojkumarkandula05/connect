@@ -1,4 +1,5 @@
 import { client } from './engine';
+import { overlayOpen } from './overlays';
 
 /** Registers the service worker (production builds only: Vite dev has none). */
 export async function registerServiceWorker() {
@@ -18,7 +19,7 @@ export async function registerServiceWorker() {
         const el = document.activeElement;
         return (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && !!el.value;
       };
-      const busy = () => !!useCall.getState().call || !!useCall.getState().group || !!useGames.getState().open || typing();
+      const busy = () => !!useCall.getState().call || !!useCall.getState().group || !!useGames.getState().open || overlayOpen() || typing();
       if (!busy()) return location.reload();
       if (pending) return;
       pending = true;

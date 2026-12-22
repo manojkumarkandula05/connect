@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { actions, callLabel, client, errorText, memberName, notify, preview, useApp } from '../lib/engine';
 import { startCall, startGroupCall } from '../lib/calls';
 import { ConversationPicker, Modal } from './Pickers';
@@ -12,6 +12,9 @@ import { games } from '../lib/gameplay';
 import { gameName } from '../games/meta';
 import { GameArt } from '../games/GameArt';
 import { IconImage, IconBell, IconBellOff, IconTrash, IconUserX, IconMoreV, IconAlert, IconArchive, IconBack, IconCheck, IconChecks, IconClock, IconEye, IconLock, IconMic, IconPaperclip, IconPhone, IconPin, IconPlus, IconSearch, IconSend, IconShield, IconTimer, IconUser, IconUsers, IconVideo, IconX, IconReply, IconCopy, IconForward, IconEdit, IconGlobe, IconSmilePlus } from './icons';
+
+/** Messages drawn at first and per step back. A long chat stays fast, and older ones appear while scrolling up. */
+const PAGE = 100;
 
 const CATEGORIES = ['', 'Personal', 'Work', 'Family', 'Other'];
 
@@ -112,19 +115,69 @@ export function ChatView({ peer }: { peer: string }) {
     setEditing(null);
     setScheduleAt(null);
   }, [peer]);
+  const atBottom = useRef(true);
+  const [away, setAway] = useState(false);
+  const [fresh, setFresh] = useState(0);
+  const last = messages.at(-1);
+  const seenLast = useRef<string | undefined>(undefined);
+  const toBottom = (smooth = false) => {
+    const list = endRef.current?.parentElement;
+    list?.scrollTo({ top: list.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    setFresh(0);
+  };
+  useLayoutEffect(() => {
+    if (!last || last.id === seenLast.current) return;
+    // Follow new messages, unless the person is reading further up: then only a button tells them.
+    if (!seenLast.current || atBottom.current || last.fromMe) toBottom();
+    else if (messages.some((m) => m.id === seenLast.current)) setFresh((n) => n + 1);
+    seenLast.current = last.id;
+  }, [last?.id]);
+
+  // Older messages are drawn only when needed.
+  const [skipState, setSkip] = useState<number | null>(null);
+  const skip = skipState ?? Math.max(0, messages.length - PAGE);
+  const keepFromEnd = useRef<number | null>(null);
   useEffect(() => {
-    // Braces matter: newer browsers return a Promise from scrollIntoView, which React would treat as a cleanup.
-    void endRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length]);
+    if (skipState === null && messages.length) setSkip(Math.max(0, messages.length - PAGE));
+  }, [messages.length, skipState]);
+  useLayoutEffect(() => {
+    const list = endRef.current?.parentElement;
+    if (list && keepFromEnd.current !== null) list.scrollTop = list.scrollHeight - keepFromEnd.current;
+    keepFromEnd.current = null;
+  }, [skipState]);
+  const showOlder = () => {
+    const list = endRef.current?.parentElement;
+    if (!list || skip === 0 || keepFromEnd.current !== null) return;
+    keepFromEnd.current = list.scrollHeight - list.scrollTop;
+    setSkip(Math.max(0, skip - PAGE));
+  };
+  useEffect(() => {
+    const onJump = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      const i = useApp.getState().messages.findIndex((m) => m.id === id);
+      if (i < 0) return;
+      setShowSearch(false);
+      setSearch('');
+      setSkip((s) => Math.min(s ?? Infinity, Math.max(0, i - 20)));
+      setTimeout(() => document.getElementById(`msg-${id}`) && jumpToMessage(id), 60);
+    };
+    window.addEventListener('connect:jump', onJump);
+    return () => window.removeEventListener('connect:jump', onJump);
+  }, []);
+
   useEffect(() => {
     // When the keyboard opens (the visible area shrinks), keep the newest message in view if it was in view, like WhatsApp.
     const list = endRef.current?.parentElement;
     const vv = window.visualViewport;
     if (!list || !vv) return;
-    let wasAtBottom = true;
-    const onScroll = () => (wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80);
+    const onScroll = () => {
+      const gap = list.scrollHeight - list.scrollTop - list.clientHeight;
+      atBottom.current = gap < 80;
+      setAway(gap > 400);
+      if (atBottom.current) setFresh(0);
+    };
     const onResize = () => {
-      if (wasAtBottom) requestAnimationFrame(() => (list.scrollTop = list.scrollHeight));
+      if (atBottom.current) requestAnimationFrame(() => (list.scrollTop = list.scrollHeight));
     };
     list.addEventListener('scroll', onScroll, { passive: true });
     vv.addEventListener('resize', onResize);
@@ -133,35 +186,68 @@ export function ChatView({ peer }: { peer: string }) {
       vv.removeEventListener('resize', onResize);
     };
   }, [peer]);
+  /** Whether the text was typed on this device. Only then is it saved as the draft: two devices would otherwise keep overwriting each other. */
+  const typed = useRef(false);
   useEffect(() => {
     // Draft persistence (debounced).
-    const t = setTimeout(() => {
-      if ((conv?.draft ?? '') !== text && !editing) void actions.saveDraft(peer, text);
-    }, 600);
+    if (!typed.current || editing) return;
+    const save = () => (useApp.getState().conversations.find((c) => c.peer === peer)?.draft ?? '') !== text && void actions.saveDraft(peer, text);
+    const t = setTimeout(save, 600);
     return () => clearTimeout(t);
-  }, [text, peer, conv?.draft, editing]);
+  }, [text, peer, editing]);
+  const latestText = useRef(text);
+  latestText.current = editing ? '' : text;
+  useEffect(
+    // Leaving the chat within that moment must not lose what was typed.
+    () => () => {
+      const c = useApp.getState().conversations.find((x) => x.peer === peer);
+      if (typed.current && c && latestText.current && latestText.current !== (c.draft ?? '')) void actions.saveDraft(peer, latestText.current);
+    },
+    [peer],
+  );
+  useEffect(() => {
+    // A draft written on another device shows up here while nothing is being typed.
+    if (!typed.current && !editing) setText(conv?.draft ?? '');
+  }, [conv?.draft]);
+  useLayoutEffect(() => {
+    // Browsers that can't grow the message box by themselves (Firefox, older iPhones).
+    const el = inputRef.current;
+    if (!el || CSS.supports('field-sizing', 'content')) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text, recording]);
 
   const byId = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   const q = search.toLowerCase();
-  const shown = search ? messages.filter((m) => m.body.toLowerCase().includes(q) || (m.attachment ?? m.pendingAttachment)?.name.toLowerCase().includes(q) || m.attachment?.transcript?.toLowerCase().includes(q)) : messages;
+  const shown = search ? messages.filter((m) => m.body.toLowerCase().includes(q) || (m.attachment ?? m.pendingAttachment)?.name.toLowerCase().includes(q) || m.attachment?.transcript?.toLowerCase().includes(q)) : messages.slice(skip);
 
+  /** What is in the box right now, also between two taps that are too quick for the screen to update. */
+  const box = useRef(text);
+  box.current = text;
   async function submit() {
-    const body = text.trim();
+    const body = box.current.trim();
     if (!body) return;
-    if (editing) {
-      await actions.edit(editing, body);
-      setEditing(null);
-    } else {
-      await actions.sendText(peer, body, { ...(replyTo ? { replyTo: replyTo.id } : {}), ...(scheduleAt ? { scheduleAt } : {}) });
-      setReplyTo(null);
-      if (scheduleAt) notify(`Scheduled for ${new Date(scheduleAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`);
-      setScheduleAt(null);
-    }
+    box.current = '';
+    // Cleared first: a second tap has nothing left to send, and typing can go on at once.
+    typed.current = false;
     setText('');
+    setEditing(null);
+    setReplyTo(null);
+    setScheduleAt(null);
+    try {
+      if (editing) await actions.edit(editing, body);
+      else await actions.sendText(peer, body, { ...(replyTo ? { replyTo: replyTo.id } : {}), ...(scheduleAt ? { scheduleAt } : {}) });
+      if (scheduleAt && !editing) notify(`Scheduled for ${new Date(scheduleAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`);
+    } catch (e) {
+      setText((t) => t || body);
+      notify(errorText(e), 'error');
+    }
+    typingSent.current = 0;
     client.sendTyping(peer, false, isGroup ? peer : undefined);
   }
 
   function onType(v: string) {
+    typed.current = true;
     setText(v);
     if (Date.now() - typingSent.current > 3000 && v) {
       typingSent.current = Date.now();
@@ -292,8 +378,10 @@ export function ChatView({ peer }: { peer: string }) {
                 detail="They won't be told."
                 onClick={async () => {
                   if (confirm('Block this person? They will not be told.')) {
-                    await client.api(`/users/me/blocks/${peer}`, { method: 'PUT' });
-                    useApp.setState({ notice: { kind: 'info', text: 'Blocked.' } });
+                    await client.api(`/users/me/blocks/${peer}`, { method: 'PUT' }).then(
+                      () => notify('Blocked. You can undo this in Settings → Privacy → Blocked people.'),
+                      (e) => notify(errorText(e), 'error'),
+                    );
                   }
                   setMenu(false);
                 }}
@@ -310,7 +398,7 @@ export function ChatView({ peer }: { peer: string }) {
         </div>
       )}
       {pinned && (
-        <button className="glass flex w-full max-w-xl animate-pop items-center gap-2.5 rounded-2xl border hairline px-4 py-2.5 text-left text-[13px] shadow-[0_8px_24px_-12px_rgba(0,0,0,0.25)]" onClick={() => document.getElementById(`msg-${pinned.id}`)?.scrollIntoView({ block: 'center' })}>
+        <button className="glass flex w-full max-w-xl animate-pop items-center gap-2.5 rounded-2xl border hairline px-4 py-2.5 text-left text-[13px] shadow-[0_8px_24px_-12px_rgba(0,0,0,0.25)]" onClick={() => jumpToMessage(pinned.id)}>
           <IconPin width={15} height={15} className="shrink-0 text-accent" />
           <span className="truncate">
             <span className="font-semibold">Pinned · </span>
@@ -361,7 +449,7 @@ export function ChatView({ peer }: { peer: string }) {
       )}
       </div>
 
-      <div className={`relative flex-1 space-y-2 overflow-y-auto px-4 ${wall ? '' : 'bg-white dark:bg-ink-950'} pb-4 pt-[calc(max(env(safe-area-inset-top),10px)+74px)] md:px-7`} style={{ paddingTop: pinned || showSearch || identityWarnings[peer] ? 'calc(max(env(safe-area-inset-top),8px) + 128px)' : undefined }}>
+      <div onScroll={(e) => !search && e.currentTarget.scrollTop < 300 && showOlder()} className={`relative flex-1 space-y-2 overflow-y-auto px-4 ${wall ? '' : 'bg-white dark:bg-ink-950'} pb-4 pt-[calc(max(env(safe-area-inset-top),10px)+74px)] md:px-7`} style={{ paddingTop: pinned || showSearch || identityWarnings[peer] ? 'calc(max(env(safe-area-inset-top),8px) + 128px)' : undefined }}>
         <p className={`mx-auto mb-4 mt-1 flex max-w-xs items-center justify-center gap-1.5 px-3 py-1 text-center text-[12px] leading-snug ${wall ? 'w-fit rounded-2xl bg-white/85 py-1.5 text-ink-500 backdrop-blur-md dark:bg-ink-900/80 dark:text-ink-300' : 'text-ink-400'}`}>
           <IconLock width={12} height={12} className="shrink-0" />{isGroup ? 'Messages and calls are end-to-end encrypted. Only members of this group can read them.' : `Messages are end-to-end encrypted. Only you and ${conv.name} can read them.`}</p>
         {shown.map((m, i) => (
@@ -373,6 +461,14 @@ export function ChatView({ peer }: { peer: string }) {
         {search && shown.length === 0 && <p className="text-center text-sm muted">No messages match.</p>}
         <div ref={endRef} />
       </div>
+      {(away || fresh > 0) && !search && (
+        <div className="relative z-10 h-0">
+          <button className="absolute bottom-2 right-4 flex h-11 min-w-11 animate-pop items-center justify-center gap-1.5 rounded-full border border-ink-100 bg-white px-3 text-[13px] font-semibold shadow-[0_8px_24px_-10px_rgba(0,0,0,0.35)] active:scale-95 dark:border-white/10 dark:bg-ink-800 md:right-7" onClick={() => toBottom(true)} aria-label={fresh ? `${fresh} new messages, go to the newest` : 'Go to the newest message'}>
+            {fresh > 0 && <span>{fresh} new</span>}
+            <IconBack width={18} height={18} className="-rotate-90" />
+          </button>
+        </div>
+      )}
 
       <footer className={`relative px-3 ${wall ? '' : 'bg-white dark:bg-ink-950'} pb-[max(env(safe-area-inset-bottom),12px)] pt-2 md:px-6 md:pb-5`}>
         {conv.left && <p className="py-2 text-center text-sm muted">You can't send messages to this group because you're no longer a member.</p>}
@@ -435,7 +531,7 @@ export function ChatView({ peer }: { peer: string }) {
               e.target.value = '';
             }}
           />
-          <div className="flex min-h-[52px] flex-1 items-end gap-1 rounded-full border border-ink-200 bg-white py-1 pl-1.5 pr-1 transition duration-300 focus-within:border-accent focus-within:shadow-[0_0_0_4px_color-mix(in_oklab,var(--accent)_12%,transparent)] dark:border-white/10 dark:bg-white/[0.04]">
+          <div className="flex min-h-[52px] flex-1 items-end gap-1 rounded-[26px] border border-ink-200 bg-white py-1 pl-1.5 pr-1 transition duration-300 focus-within:border-accent focus-within:shadow-[0_0_0_4px_color-mix(in_oklab,var(--accent)_12%,transparent)] dark:border-white/10 dark:bg-white/[0.04]">
             <button type="button" className="icon-btn !h-11 !w-11 !text-ink-600 transition-transform hover:rotate-90 dark:!text-ink-300" onClick={() => fileInput.current?.click()} aria-label="Attach files" title="Attach (encrypted)" disabled={!!editing}>
               <IconPlus width={22} height={22} />
             </button>
@@ -760,7 +856,7 @@ function Bubble({ m, isGroup, replied, meId, onReply, onEdit, onWall }: { m: Loc
           {!m.deleted && <ReactionPill reactions={m.reactions ?? {}} meId={meId} mine={mine} onOpen={() => setWhoReacted(true)} />}
         </div>
         {m.status === 'failed' && (
-          <button className="mt-1 text-[12px] font-medium text-[#ef4444]" onClick={() => (m.pendingAttachment && !m.attachment ? actions.retryUpload(m.id) : actions.retry(m.id))}>
+          <button className="mt-1 text-[12px] font-medium text-[#ef4444]" onClick={() => void (m.pendingAttachment && !m.attachment ? actions.retryUpload(m.id) : actions.retry(m.id)).catch((e) => notify(errorText(e), 'error'))}>
             Not sent{m.error ? ` (${m.error})` : ''} — retry
           </button>
         )}

@@ -41,6 +41,25 @@ async function freezable(target: string) {
 }
 
 describe('sending never loses a message', () => {
+  it('keeps a received message whose saving failed, and saves it on the next try', async () => {
+    const [alice, bob] = [await signIn(srv), await signIn(srv)];
+    const saved: string[] = [];
+    let full = true;
+    bob.client.on('content', async (m) => {
+      if (full) throw new Error('storage is full');
+      saved.push((m.content as { body: string }).body);
+    });
+    await Promise.all([online(alice.client), online(bob.client)]);
+    await alice.client.send(bob.result.user.id, text(alice.client, bob.result.user.id, 'precious'));
+    await waitFor(() => bob.inbox.length >= 3, 15_000); // tried three times, never confirmed
+    bob.client.disconnect();
+    full = false;
+    await online(bob.client);
+    await waitFor(() => saved.length === 1, 15_000);
+    expect(saved).toEqual(['precious']);
+    for (const x of [alice, bob]) x.client.disconnect();
+  });
+
   it('sends a burst to two chats at once: all arrive, in order, none failed', async () => {
     const [alice, bob, carol] = [await signIn(srv), await signIn(srv), await signIn(srv)];
     await Promise.all([alice, bob, carol].map((x) => online(x.client)));

@@ -99,6 +99,9 @@ let dbp: Promise<IDBPDatabase<Schema>> | undefined;
  */
 export function db() {
   dbp ??= openDB<Schema>('connect', 2, {
+    // Phones may close the database while the app is in the background; it is simply opened again on next use.
+    terminated: () => (dbp = undefined),
+    blocking: (_from, _to, e) => ((e.target as IDBDatabase).close(), (dbp = undefined)),
     upgrade(d, oldVersion) {
       if (oldVersion < 1) {
         d.createObjectStore('kv');
@@ -110,8 +113,20 @@ export function db() {
         d.createObjectStore('chunks');
       }
     },
+  }).catch((e) => {
+    dbp = undefined; // so the next use tries again
+    throw e;
   });
   return dbp;
+}
+
+/** iPhones can break the connection to the database without saying so: checks it, so it is reopened if needed. */
+export async function checkDb() {
+  try {
+    await (await db()).get('kv', 'session');
+  } catch {
+    dbp = undefined;
+  }
 }
 
 export const idbKV: KV = {
@@ -123,6 +138,11 @@ export const idbKV: KV = {
   },
   async del(key) {
     await (await db()).delete('kv', key);
+  },
+  async setMany(entries) {
+    const tx = (await db()).transaction('kv', 'readwrite');
+    for (const [key, value] of entries) void (value === undefined ? tx.store.delete(key) : tx.store.put(value, key));
+    await tx.done;
   },
 };
 

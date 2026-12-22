@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { IconChevron, IconX } from './icons';
 import { ensureAvatar, useApp } from '../lib/engine';
+import { useOverlay } from '../lib/overlays';
 
 /** Turns a flat tint into a top-lit two-stop gradient for glossy tiles. */
 export function tintGradient(tint?: string) {
@@ -71,11 +72,7 @@ export function Avatar({ name, size = 44, ring, online, userId, zoom }: { name: 
 
 /** A profile photo shown large over a dimmed screen; tap anywhere (or press Escape) to close. */
 export function PhotoZoom({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [onClose]);
+  useOverlay(onClose);
   return createPortal(
     <div
       className="fixed inset-0 z-[80] flex animate-fade flex-col items-center justify-center bg-black/75 p-6 backdrop-blur-md"
@@ -112,13 +109,22 @@ export function Page({ title, actions, left, children, sub }: { title: string; a
   );
 }
 
+/** A full-screen viewer above everything, wherever in the app it is opened from. Back and Escape close it. */
+export function Viewer({ onClose, className, children, ...rest }: { onClose: () => void; className: string; children: ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
+  useOverlay(onClose);
+  // React passes events on to the message the viewer was opened from: without this, touching the photo would open its menu.
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  return createPortal(
+    <div role="dialog" aria-modal {...rest} className={`fixed inset-0 z-[75] ${className}`} onPointerDown={stop} onPointerMove={stop} onPointerUp={stop} onDoubleClick={stop}>
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
 /** Bottom sheet on phones, floating card on larger screens. */
 export function Sheet({ title, children, onClose, wide }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useOverlay(onClose);
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center md:items-center md:p-6" role="dialog" aria-modal aria-label={title}>
       <div className="absolute inset-0 animate-fade bg-black/25 backdrop-blur-[3px] dark:bg-black/60" onClick={onClose} />

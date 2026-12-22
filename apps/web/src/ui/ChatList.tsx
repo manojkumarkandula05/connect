@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { shouldOfferNotifications, turnOnNotifications } from '../lib/push';
 import { actions, errorText, useApp } from '../lib/engine';
 import { getLock } from '../lib/applock';
-import type { Conversation } from '../lib/idb';
+import type { Conversation, LocalMessage } from '../lib/idb';
 import { PinPrompt } from './Lock';
 import { NewGroup } from './Groups';
 import { IconArchive, IconBellOff, IconBell, IconChat, IconCompose, IconLock, IconMoreV, IconPin, IconSearch, IconTrash, IconUnread, IconUserX, IconUsers, IconX } from './icons';
-import { client, notify } from '../lib/engine';
+import { client, memberName, notify, preview } from '../lib/engine';
+import { jumpToMessage } from './MessageActions';
+import { useOverlay } from '../lib/overlays';
 import { Page, Sheet, Avatar as Av } from './kit';
 import { FindPerson } from './FindPerson';
 import { gameName } from '../games/meta';
@@ -54,12 +56,22 @@ export function ChatList() {
   });
   const q = query.trim().toLowerCase();
   const shown = q ? list.filter((c) => c.name.toLowerCase().includes(q) || c.realName?.toLowerCase().includes(q) || c.phone?.includes(q) || c.lastPreview.toLowerCase().includes(q)) : list;
+  const [found, setFound] = useState<LocalMessage[]>([]);
+  useEffect(() => {
+    if (q.length < 2) return setFound([]);
+    let current = true;
+    const t = setTimeout(() => void actions.searchMessages(q).then((r) => current && setFound(r)), 200);
+    return () => {
+      current = false;
+      clearTimeout(t);
+    };
+  }, [q]);
   const archivedCount = conversations.filter((c) => c.archived && !c.hidden).length;
 
   async function openHidden() {
     if (hiddenUnlocked) return setFilter('Hidden');
     if (!(await getLock())) {
-      useApp.setState({ notice: { kind: 'info', text: 'Set an app PIN in Settings → App lock to use hidden chats.' } });
+      notify('Set an app PIN in Settings → App lock to use hidden chats.');
       return;
     }
     setAskPin(true);
@@ -104,7 +116,7 @@ export function ChatList() {
           </button>
           {menu && (
             <>
-              <div className="fixed inset-0 z-30" onClick={() => setMenu(false)} />
+              <Backdrop onClose={() => setMenu(false)} />
               <div className="absolute right-0 top-12 z-40 w-56 origin-top-right animate-pop rounded-[20px] border border-ink-100 bg-white p-1.5 shadow-[0_18px_50px_-14px_rgba(16,24,16,0.28)] dark:border-white/10 dark:bg-ink-900">
                 <MenuRow icon={<IconCompose width={18} height={18} />} label="New chat" onClick={() => (setAdding(true), setMenu(false))} />
                 <MenuRow icon={<IconUsers width={18} height={18} />} label="New group" onClick={() => (setNewGroup(true), setMenu(false))} />
@@ -137,7 +149,7 @@ export function ChatList() {
       )}
       <ul>
         {shown.length === 0 &&
-          (q ? (
+          (q ? found.length > 0 ? null : (
             <li className="py-12 text-center text-[15px] muted">No results for “{query}”</li>
           ) : (
             <li>
@@ -148,7 +160,24 @@ export function ChatList() {
           <Row key={c.peer} c={c} active={c.peer === activePeer} index={i} onActions={() => setActionsFor(c)} />
         ))}
       </ul>
-      {tab === 'chats' && shown.length > 0 && <p className="mt-6 text-center text-[12px] text-ink-300 dark:text-ink-600">Press and hold a chat for more options</p>}
+      {q && found.length > 0 && (
+        <section className="mt-5">
+          <h2 className="mb-1 px-1 text-[13px] font-medium text-ink-500 dark:text-ink-400">Messages</h2>
+          {found.map((m) => (
+            <button key={m.id} className="-mx-2 block w-[calc(100%+16px)] rounded-[16px] px-3 py-2.5 text-left transition hover:bg-ink-50 active:scale-[0.99] dark:hover:bg-white/[0.03]" onClick={() => void actions.openChat(m.peer).then(() => setTimeout(() => jumpToMessage(m.id), 80))}>
+              <span className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-[14.5px] font-medium">{conversations.find((c) => c.peer === m.peer)?.name}</span>
+                <span className="shrink-0 text-[12px] text-ink-400">{timeLabel(m.sentAt)}</span>
+              </span>
+              <span className="mt-0.5 line-clamp-2 block text-[13.5px] text-ink-500 dark:text-ink-400">
+                {m.fromMe ? 'You: ' : m.from ? `${memberName(m.peer, m.from)}: ` : ''}
+                {snippet(m, q)}
+              </span>
+            </button>
+          ))}
+        </section>
+      )}
+      {tab === 'chats' && !q && shown.length > 0 && <p className="mt-6 text-center text-[12px] text-ink-300 dark:text-ink-600">Press and hold a chat for more options</p>}
     </Page>
     {/* Floating compose button, above the tab bar on phones */}
       {tab === 'chats' && (
@@ -162,6 +191,18 @@ export function ChatList() {
       )}
     </div>
   );
+}
+
+function Backdrop({ onClose }: { onClose: () => void }) {
+  useOverlay(onClose);
+  return <div className="fixed inset-0 z-30" onClick={onClose} />;
+}
+
+/** The part of a message around the words that were searched for. */
+function snippet(m: LocalMessage, q: string) {
+  const i = m.body.toLowerCase().indexOf(q);
+  if (i < 0) return preview(m);
+  return `${i > 40 ? '…' : ''}${m.body.slice(Math.max(0, i - 40), i + 120)}`;
 }
 
 function MenuRow({ icon, label, onClick, danger, count }: { icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean; count?: number }) {

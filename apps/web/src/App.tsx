@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { actions, notify, useApp } from './lib/engine';
+import { actions, errorText, notify, useApp } from './lib/engine';
+import { closeTopOverlay } from './lib/overlays';
+import { useCall } from './lib/calls';
+import { ErrorBoundary, Problem } from './ui/ErrorBoundary';
 import { getLock } from './lib/applock';
 import { ensurePush } from './lib/push';
 import { ProfileSetup, SignIn } from './ui/Auth';
@@ -66,7 +69,10 @@ function useBackNavigation(active: boolean, view: View, setView: (v: View) => vo
     let rearm: ReturnType<typeof setTimeout> | undefined;
     const onPop = () => {
       const s = state.current;
-      if (useGames.getState().open) games.close();
+      // The topmost thing goes first; a call is only ended with its own button.
+      if (useCall.getState().call) void 0;
+      else if (closeTopOverlay()) void 0;
+      else if (useGames.getState().open) games.close();
       else if (s.activePeer) actions.openChat(null);
       else if (s.view !== 'chats') setView('chats');
       else {
@@ -107,14 +113,25 @@ export function App() {
   useAutoLock();
   useBackNavigation(ready && signedIn && !locked && !needsProfile, view, setView, activePeer);
 
+  const [startError, setStartError] = useState('');
+  const start = () => {
+    setStartError('');
+    actions.init().catch((e) => (console.error(e), setStartError(errorText(e))));
+  };
+  useEffect(start, []);
+  // Short interruptions (switching apps, a lift) fix themselves; only a lasting one is worth a message.
+  const [offline, setOffline] = useState(false);
   useEffect(() => {
-    void actions.init();
-  }, []);
+    if (connection === 'online') return setOffline(false);
+    const t = setTimeout(() => setOffline(true), 2500);
+    return () => clearTimeout(t);
+  }, [connection === 'online']);
 
   useEffect(() => {
     if (signedIn && !locked) void ensurePush();
   }, [signedIn, locked]);
 
+  if (!ready && startError) return <Problem title="CONNECT couldn’t open your chats" detail={startError} onRetry={start} />;
   if (!ready) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -172,6 +189,7 @@ export function App() {
       </nav>
 
       <main className="relative min-h-0 min-w-0 flex-1">
+        <ErrorBoundary resetKey={`${view}:${activePeer}`}>
         {view === 'chats' ? (
           <div className="flex h-full md:gap-3">
             <aside className={`h-full w-full overflow-hidden md:panel md:w-[390px] md:shrink-0 md:rounded-[28px] ${activePeer ? 'hidden md:block' : ''}`}>
@@ -197,7 +215,9 @@ export function App() {
           </div>
         )}
 
-        {connection !== 'online' && (
+        </ErrorBoundary>
+
+        {offline && (
           <div className="pointer-events-none absolute inset-x-0 top-[calc(env(safe-area-inset-top)+66px)] z-30 flex justify-center">
             <div className="flex animate-pop items-center gap-2 rounded-full border border-ink-100 bg-white px-3.5 py-1.5 text-[12px] font-medium shadow-[0_6px_20px_-8px_rgba(0,0,0,0.2)] dark:border-white/10 dark:bg-ink-900">
               <span className={`h-1.5 w-1.5 rounded-full ${connection === 'connecting' ? 'animate-pulse bg-amber-400' : 'bg-ink-400'}`} />

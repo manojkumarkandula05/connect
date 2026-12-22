@@ -8,17 +8,20 @@ export class Emitter<Events extends Record<string, unknown>> {
     return () => set.delete(fn as (p: never) => void);
   }
 
-  /** Like emit, but resolves once every listener has finished its work (a failing listener is logged, not thrown). */
+  /** Like emit, but resolves once every listener has finished its work: true if all of them succeeded. */
   async emitAsync<K extends keyof Events>(event: K, payload: Events[K]) {
-    await Promise.all(
+    const done = await Promise.all(
       [...(this.handlers.get(event) ?? [])].map(async (fn) => {
         try {
           await (fn as (p: Events[K]) => unknown)(payload);
+          return true;
         } catch (e) {
           console.error(`Listener for ${String(event)} failed`, e);
+          return false;
         }
       }),
     );
+    return done.every(Boolean);
   }
 
   emit<K extends keyof Events>(event: K, payload: Events[K]) {

@@ -6,7 +6,7 @@ import {
   SignalProtocolAddress,
 } from '@privacyresearch/libsignal-protocol-typescript';
 import type { DeviceKeys, PreKeyBundle } from '@connect/protocol';
-import { bytes, type KV, SignalStore } from './store';
+import { bytes, type KV, SignalStore, StagedKV } from './store';
 
 const SIGNAL_DEVICE = 1;
 const INITIAL_PREKEYS = 100;
@@ -123,14 +123,24 @@ export class SignalClient {
     );
   }
 
-  async decrypt(sender: Recipient, type: 1 | 3, body: string): Promise<string> {
+  /**
+   * A message can be decrypted only once. With `keepAs`, its text is stored under that key in the same write as the
+   * advanced session, so closing the app at that moment cannot lose it. The caller removes it once it is saved.
+   */
+  async decrypt(sender: Recipient, type: 1 | 3, body: string, keepAs?: string): Promise<string> {
     const addr = address(sender.userId, sender.deviceId);
     const binary = atob(body);
-    const plain = await this.serial(addr.toString(), () => {
-      const cipher = new SessionCipher(this.store, addr);
-      return type === 3 ? cipher.decryptPreKeyWhisperMessage(binary, 'binary') : cipher.decryptWhisperMessage(binary, 'binary');
+    return this.serial(addr.toString(), async () => {
+      const staged = new StagedKV(this.kv);
+      const store = new SignalStore(staged);
+      store.strictIdentity = this.store.strictIdentity;
+      store.onIdentityChange = (change) => this.store.onIdentityChange?.(change);
+      const cipher = new SessionCipher(store, addr);
+      const plain = dec.decode(await (type === 3 ? cipher.decryptPreKeyWhisperMessage(binary, 'binary') : cipher.decryptWhisperMessage(binary, 'binary')));
+      if (keepAs) await staged.set(keepAs, plain);
+      await staged.commit();
+      return plain;
     });
-    return dec.decode(plain);
   }
 
   /** Drops the session with a device (e.g. after it was revoked) so it can never be encrypted to again. */

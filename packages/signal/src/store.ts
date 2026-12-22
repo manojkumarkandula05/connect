@@ -8,6 +8,28 @@ export interface KV {
   get<T = unknown>(key: string): Promise<T | undefined>;
   set(key: string, value: unknown): Promise<void>;
   del(key: string): Promise<void>;
+  /** Writes everything or nothing (undefined deletes the key). Storage that can be interrupted half-way must provide it. */
+  setMany?(entries: [key: string, value: unknown][]): Promise<void>;
+}
+
+/** Collects writes and stores them together, so an interruption can never leave only some of them behind. */
+export class StagedKV implements KV {
+  private staged = new Map<string, unknown>();
+  constructor(private base: KV) {}
+  async get<T>(k: string) {
+    return this.staged.has(k) ? (this.staged.get(k) as T | undefined) : this.base.get<T>(k);
+  }
+  async set(k: string, v: unknown) {
+    this.staged.set(k, v);
+  }
+  async del(k: string) {
+    this.staged.set(k, undefined);
+  }
+  async commit() {
+    const entries = [...this.staged];
+    if (this.base.setMany) return this.base.setMany(entries);
+    for (const [k, v] of entries) await (v === undefined ? this.base.del(k) : this.base.set(k, v));
+  }
 }
 
 export class MemoryKV implements KV {

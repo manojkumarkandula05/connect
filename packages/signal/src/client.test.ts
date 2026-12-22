@@ -89,4 +89,25 @@ describe('SignalClient', () => {
     expect(a).toBe(b);
     expect(a).toMatch(/^\d{60}$/);
   });
+
+  it('does not lose a message when storage is interrupted while it is decrypted', async () => {
+    const alice = await device();
+    const kv = new MemoryKV() as MemoryKV & { setMany?: (e: [string, unknown][]) => Promise<void> };
+    const client = new SignalClient(kv);
+    const keys = await client.initialise();
+    const bob = { userId: randomUUID(), deviceId: randomUUID() };
+    await alice.client.processBundle(bundleFrom(bob.userId, bob.deviceId, keys));
+    const [m] = await alice.client.encrypt([bob], 'keep me');
+    const from = { userId: alice.userId, deviceId: alice.deviceId };
+    let broken = true;
+    kv.setMany = async (entries) => {
+      if (broken) throw new Error('interrupted');
+      for (const [k, v] of entries) await (v === undefined ? kv.del(k) : kv.set(k, v));
+    };
+    await expect(client.decrypt(from, m!.type, m!.body, 'incoming:1')).rejects.toThrow('interrupted');
+    expect(await kv.get('incoming:1')).toBeUndefined();
+    broken = false;
+    expect(await client.decrypt(from, m!.type, m!.body, 'incoming:1')).toBe('keep me');
+    expect(await kv.get('incoming:1')).toBe('keep me');
+  });
 });

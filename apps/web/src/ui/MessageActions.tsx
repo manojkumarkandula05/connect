@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { IconReply, IconSmilePlus } from './icons';
+import { useOverlay } from '../lib/overlays';
 
 export const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const MORE_REACTIONS = ['🔥', '🎉', '😍', '🥰', '😁', '🤣', '😊', '😎', '🤔', '😅', '😭', '😡', '👏', '🙌', '💯', '✨', '🤝', '👌', '💪', '🙈', '😴', '🤯', '🥳', '😇', '💔', '✅', '👀', '🤍'];
@@ -114,7 +115,8 @@ export function MessageFocus({ anchor, mine, myReaction, onReact, actions, onClo
     const r = anchor.getBoundingClientRect();
     const vh = window.innerHeight;
     const vw = window.innerWidth;
-    const height = Math.min(r.height, vh * 0.42);
+    // A long message gives way, so that every action fits on small phones too.
+    const height = Math.min(r.height, vh * 0.42, Math.max(56, vh - 28 - barH - 28 - menuH));
     const need = barH + 10 + height + 18 + menuH;
     let top = r.top - barH - 10;
     const minTop = 14;
@@ -138,14 +140,10 @@ export function MessageFocus({ anchor, mine, myReaction, onReact, actions, onClo
 
   useEffect(() => {
     const close = () => onClose();
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('resize', close);
-    window.addEventListener('keydown', key);
-    return () => {
-      window.removeEventListener('resize', close);
-      window.removeEventListener('keydown', key);
-    };
+    return () => window.removeEventListener('resize', close);
   }, [onClose]);
+  useOverlay(onClose);
 
   if (!layout) return null;
   const side = (w: number) => (mine ? Math.max(10, Math.min(layout.left + layout.width - w, layout.vw - w - 10)) : Math.max(10, Math.min(layout.left, layout.vw - w - 10)));
@@ -154,7 +152,7 @@ export function MessageFocus({ anchor, mine, myReaction, onReact, actions, onClo
   const bubbleTop = layout.top + barH + 10;
 
   return createPortal(
-    <div className="fixed inset-0 z-[70]" onPointerDown={(e) => e.target === e.currentTarget && onClose()} onWheel={onClose} role="dialog" aria-label="Message actions">
+    <div className="fixed inset-0 z-[70]" onPointerDown={(e) => e.target === e.currentTarget && onClose()} onWheel={(e) => !(e.target as HTMLElement).closest('.overflow-y-auto') && onClose()} role="dialog" aria-label="Message actions">
       <div className="absolute inset-0 animate-fade bg-black/35 backdrop-blur-[3px] dark:bg-black/55" onPointerDown={onClose} />
 
       {/* the lifted message */}
@@ -196,8 +194,8 @@ export function MessageFocus({ anchor, mine, myReaction, onReact, actions, onClo
 
       {/* actions */}
       <div
-        className={`absolute animate-pop overflow-hidden rounded-[18px] bg-white py-1.5 shadow-[0_18px_50px_-14px_rgba(0,0,0,0.4)] dark:bg-ink-800 ${mine ? 'origin-top-right' : 'origin-top-left'}`}
-        style={{ top: bubbleTop + layout.height + 18, left: side(menuW), width: menuW }}
+        className={`absolute animate-pop overflow-y-auto rounded-[18px] bg-white py-1.5 shadow-[0_18px_50px_-14px_rgba(0,0,0,0.4)] dark:bg-ink-800 ${mine ? 'origin-top-right' : 'origin-top-left'}`}
+        style={{ top: bubbleTop + layout.height + 18, left: side(menuW), width: menuW, maxHeight: `calc(100% - ${bubbleTop + layout.height + 18 + 10}px)` }}
       >
         {actions.map((a) => (
           <button
@@ -257,8 +255,11 @@ export function ReplyQuote({ name, text, mine, onJump }: { name: string; text: s
 /** Scrolls to a message and flashes it. */
 export function jumpToMessage(id: string) {
   const el = document.getElementById(`msg-${id}`);
-  if (!el) return;
-  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  // Not on screen because it is further back in the chat: the chat shows it first, then jumps.
+  if (!el) return void window.dispatchEvent(new CustomEvent('connect:jump', { detail: id }));
+  // Glides only when it is near: a long glide takes ages and stops at the first change on the way.
+  const near = Math.abs(el.getBoundingClientRect().top) < 2 * innerHeight;
+  el.scrollIntoView({ block: 'center', behavior: near && document.visibilityState === 'visible' ? 'smooth' : 'auto' });
   el.classList.remove('animate-flash');
   void el.offsetWidth;
   el.classList.add('animate-flash');

@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import { App } from './App';
+import { ErrorBoundary } from './ui/ErrorBoundary';
 import { registerServiceWorker } from './lib/push';
 import { reloadForUpdate } from './lib/chunks';
 
@@ -31,6 +32,8 @@ if (vv) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

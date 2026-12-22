@@ -58,13 +58,20 @@ let pc: RTCPeerConnection | null = null;
 let pendingOffer: string | null = null;
 let ringTimer: ReturnType<typeof setTimeout> | undefined;
 let ringtone: { stop(): void } | null = null;
-let ice: IceConfig | null = null;
+let ice: { at: number; cfg: IceConfig } | null = null;
+/** A finished call stays on screen for a moment; it must not count as being in a call. */
+const inCall = () => {
+  const { call, group } = useCall.getState();
+  return !!group || (!!call && call.status !== 'ended');
+};
+const isLive = (callId: string) => useCall.getState().call?.callId === callId && useCall.getState().call?.status !== 'ended';
 
 const SIGNAL_TTL = 60;
 
 async function iceConfig() {
-  ice ??= await client.api<IceConfig>('/calls/ice');
-  return ice;
+  // Relay credentials expire, so they are not kept for long.
+  if (!ice || Date.now() - ice.at > 10 * 60_000) ice = { at: Date.now(), cfg: await client.api<IceConfig>('/calls/ice') };
+  return ice.cfg;
 }
 
 export async function sfuAvailable() {
@@ -144,28 +151,44 @@ function startRingtone() {
 }
 
 export async function startCall(peer: string, video: boolean) {
-  if (useCall.getState().call || useCall.getState().group) throw new Error('You are already in a call.');
+  if (inCall()) throw new Error('You are already in a call.');
   const callId = client.newId();
   useCall.setState({ call: { callId, peer, video, direction: 'out', status: 'connecting', muted: false, cameraOff: false, sharing: false } });
   try {
-    const local = await media(video);
-    set({ local });
-    pc = await makePeer(video);
-    for (const t of local.getTracks()) pc.addTrack(t, local);
-    await pc.setLocalDescription(await pc.createOffer());
-    await gathered(pc);
+    const conn = await openMedia(callId, video);
+    if (!conn) return; // hung up while the camera or microphone was starting
+    const local = useCall.getState().call!.local!;
+    for (const t of local.getTracks()) conn.addTrack(t, local);
+    await conn.setLocalDescription(await conn.createOffer());
+    await gathered(conn);
+    if (!isLive(callId)) return;
     set({ status: 'ringing' });
-    await signal(peer, callId, 'offer', { sdp: pc.localDescription!.sdp, video });
+    await signal(peer, callId, 'offer', { sdp: conn.localDescription!.sdp, video });
     ringTimer = setTimeout(() => {
-      if (useCall.getState().call?.status === 'ringing') {
+      if (isLive(callId) && useCall.getState().call?.status === 'ringing') {
         void signal(peer, callId, 'hangup');
         void end('missed', true);
       }
     }, 45_000);
   } catch (e) {
+    if (!isLive(callId)) return;
     await end('failed', true);
     throw e;
   }
+}
+
+/** Starts the microphone/camera and the connection. Returns null, with everything released, if the call ended meanwhile. */
+async function openMedia(callId: string, video: boolean) {
+  const local = await media(video);
+  const conn = isLive(callId) ? await makePeer(video).catch((e) => (local.getTracks().forEach((t) => t.stop()), Promise.reject(e))) : null;
+  if (!conn || !isLive(callId)) {
+    local.getTracks().forEach((t) => t.stop());
+    conn?.close();
+    return null;
+  }
+  set({ local });
+  pc = conn;
+  return conn;
 }
 
 export async function acceptCall() {
@@ -174,15 +197,17 @@ export async function acceptCall() {
   ringtone?.stop();
   set({ status: 'connecting' });
   try {
-    const local = await media(c.video);
-    set({ local });
-    pc = await makePeer(c.video);
-    await pc.setRemoteDescription({ type: 'offer', sdp: pendingOffer });
-    for (const t of local.getTracks()) pc.addTrack(t, local);
-    await pc.setLocalDescription(await pc.createAnswer());
-    await gathered(pc);
-    await signal(c.peer, c.callId, 'answer', { sdp: pc.localDescription!.sdp });
+    const offer = pendingOffer;
+    const conn = await openMedia(c.callId, c.video);
+    if (!conn) return;
+    await conn.setRemoteDescription({ type: 'offer', sdp: offer });
+    for (const t of useCall.getState().call!.local!.getTracks()) conn.addTrack(t, useCall.getState().call!.local!);
+    await conn.setLocalDescription(await conn.createAnswer());
+    await gathered(conn);
+    if (!isLive(c.callId)) return;
+    await signal(c.peer, c.callId, 'answer', { sdp: conn.localDescription!.sdp });
   } catch (e) {
+    if (!isLive(c.callId)) return;
     void signal(c.peer, c.callId, 'hangup');
     await end('failed', false);
     notify((e as Error).message, 'error');
@@ -256,11 +281,17 @@ export async function toggleScreenShare() {
   const sender = pc?.getSenders().find((s) => s.track?.kind === 'video');
   if (!c || !sender) return notify('Screen sharing is available in video calls.', 'error');
   if (c.sharing) {
+    sender.track?.stop(); // ends the screen capture itself, not only its sending
     await sender.replaceTrack(c.local?.getVideoTracks()[0] ?? null);
     return set({ sharing: false });
   }
-  const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+  const screen = await navigator.mediaDevices.getDisplayMedia({ video: true }).catch((e: DOMException) => {
+    if (e.name === 'NotAllowedError') return null; // the person closed the picker
+    throw e;
+  });
+  if (!screen) return;
   const track = screen.getVideoTracks()[0]!;
+  if (!isLive(c.callId)) return track.stop();
   track.onended = () => void (useCall.getState().call?.sharing && toggleScreenShare());
   await sender.replaceTrack(track);
   set({ sharing: true });
@@ -268,9 +299,11 @@ export async function toggleScreenShare() {
 
 async function end(outcome: Outcome, fromMe: boolean, note?: string) {
   const c = useCall.getState().call;
+  if (c?.status === 'ended') return; // both sides hanging up must not log the call twice
   clearTimeout(ringTimer);
   ringtone?.stop();
   ringtone = null;
+  pc?.getSenders().forEach((s) => s.track?.stop());
   pc?.close();
   pc = null;
   pendingOffer = null;
@@ -287,7 +320,8 @@ export function handleCallSignal(rc: ReceivedContent) {
   if (content.t === 'groupcall') return void handleGroupSignal(rc, content);
   if (content.t !== 'call') return;
   // Stale signalling (e.g. delivered after a long offline period) is ignored.
-  if (Date.now() - content.sentAt > SIGNAL_TTL * 1000) return;
+  // The server already drops it after SIGNAL_TTL; this only allows for clocks that are set differently.
+  if (Date.now() - content.sentAt > 10 * 60_000) return;
   const c = useCall.getState().call;
 
   if (rc.fromMe) {
@@ -302,7 +336,7 @@ export function handleCallSignal(rc: ReceivedContent) {
 
   switch (content.action) {
     case 'offer': {
-      if (c || useCall.getState().group) return void signal(rc.fromUserId, content.callId, 'busy');
+      if (inCall()) return void signal(rc.fromUserId, content.callId, 'busy');
       pendingOffer = content.sdp ?? null;
       useCall.setState({ call: { callId: content.callId, peer: rc.fromUserId, video: !!content.video, direction: 'in', status: 'ringing', muted: false, cameraOff: false, sharing: false } });
       startRingtone();
@@ -341,13 +375,13 @@ function handleGroupSignal(rc: ReceivedContent, content: Extract<Content, { t: '
     if (g?.callId === content.callId && g.status === 'invited') useCall.setState({ group: null });
     return;
   }
-  if (rc.fromMe || g || useCall.getState().call || !content.key) return;
+  if (rc.fromMe || inCall() || !content.key) return;
   if (Date.now() - content.sentAt > 10 * 60_000) return;
   useCall.setState({ group: { groupId: content.groupId, callId: content.callId, key: content.key, video: !!content.video, status: 'invited', from: rc.fromUserId, participants: [], muted: false, cameraOff: false } });
 }
 
 export async function startGroupCall(groupId: string, video: boolean) {
-  if (useCall.getState().call || useCall.getState().group) throw new Error('You are already in a call.');
+  if (inCall()) throw new Error('You are already in a call.');
   if (!(await sfuAvailable())) throw new Error('Group calls need a LiveKit server, and none is configured on this CONNECT server (LIVEKIT_URL).');
   const callId = client.newId();
   const keyBytes = crypto.getRandomValues(new Uint8Array(32));

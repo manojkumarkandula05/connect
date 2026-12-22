@@ -148,7 +148,7 @@ export class ConnectClient extends Emitter<Events> {
   private outboxChain: Promise<unknown> = Promise.resolve();
   private deviceChain: Promise<unknown> = Promise.resolve();
   /** Envelopes handled (or being handled) here, so one the server delivers twice is not decrypted twice. */
-  private handled?: Promise<Set<string>>;
+  private handledQueue: Promise<unknown> = Promise.resolve();
   private inbox = new Map<string, Promise<void>>();
   private acks: string[] = [];
   private ackTimer?: ReturnType<typeof setTimeout>;
@@ -554,22 +554,29 @@ export class ConnectClient extends Emitter<Events> {
     }
   }
 
-  private async handleEnvelope(env: IncomingEnvelope) {
+  /** One tab at a time per sending device: with the app open in several tabs, each of them receives every message. */
+  private handleEnvelope(env: IncomingEnvelope) {
+    const job = () => this.handleInTurn(env);
+    return this.opts.exclusive ? this.opts.exclusive(`inbox:${env.senderDeviceId}`, job) : job();
+  }
+
+  private async handleInTurn(env: IncomingEnvelope) {
     const me = this.session;
     if (!me) return;
-    const handled = await (this.handled ??= this.kv.get<string[]>('handledEnvelopes').then((l) => new Set(l ?? [])));
+    const isHandled = async () => ((await this.kv.get<string[]>('handledEnvelopes')) ?? []).includes(env.id);
     // Delivered again because our confirmation was lost: it is already saved, only confirm it.
-    if (handled.has(env.id)) return this.ack(env.id);
+    if (await isHandled()) return this.ack(env.id);
+    // The decrypted text waits here until it is saved as a message: it cannot be decrypted a second time.
+    const kept = `incoming:${env.id}`;
     try {
-      const plaintext = await this.signal.decrypt({ userId: env.senderUserId, deviceId: env.senderDeviceId }, env.type, env.body);
+      const plaintext = (await this.kv.get<string>(kept)) ?? (await this.signal.decrypt({ userId: env.senderUserId, deviceId: env.senderDeviceId }, env.type, env.body, kept));
       const parsed = ContentSchema.safeParse(JSON.parse(plaintext));
       if (!parsed.success) throw new Error('Unrecognised message content');
       const content = parsed.data;
       const fromMe = env.senderUserId === me.userId;
       const groupId = 'groupId' in content && typeof content.groupId === 'string' ? content.groupId : undefined;
       const peer = groupId ?? ((fromMe && 'conversationWith' in content ? content.conversationWith : undefined) || env.senderUserId);
-      // Saved before it is confirmed: the server's copy is deleted on confirmation.
-      await this.emitAsync('content', {
+      const received: ReceivedContent = {
         peerUserId: peer,
         groupId,
         fromUserId: env.senderUserId,
@@ -579,19 +586,33 @@ export class ConnectClient extends Emitter<Events> {
         messageId: env.messageId,
         serverTimestamp: env.serverTimestamp,
         priority: env.priority,
-      });
+      };
+      // Saved before it is confirmed: the server's copy is deleted on confirmation.
+      for (let tries = 1; !(await this.emitAsync('content', received)); tries++) {
+        // Storage trouble (a full or closed database): not confirmed, so it is delivered again on the next connection.
+        if (tries === 3) return;
+        await new Promise((r) => setTimeout(r, 500 * tries));
+      }
     } catch (e) {
       // Undecryptable envelopes are still acknowledged, otherwise they would be redelivered forever.
       void this.heal(env.senderUserId, env.senderDeviceId);
       this.emit('decryptError', { fromUserId: env.senderUserId, fromDeviceId: env.senderDeviceId, error: (e as Error).message });
     }
-    handled.add(env.id);
-    for (const old of handled) {
-      if (handled.size <= 1000) break;
-      handled.delete(old);
-    }
-    await this.kv.set('handledEnvelopes', [...handled]);
+    await this.markHandled(env.id);
+    await this.kv.del(kept);
     this.ack(env.id);
+  }
+
+  /** Remembers the last 1000 finished envelopes, one change at a time: messages from different senders finish together. */
+  private markHandled(id: string) {
+    const job = async () => {
+      const list = ((await this.kv.get<string[]>('handledEnvelopes')) ?? []).filter((x) => x !== id);
+      await this.kv.set('handledEnvelopes', [...list, id].slice(-1000));
+    };
+    const run = () => (this.opts.exclusive ? this.opts.exclusive('handled', job) : job());
+    const next = this.handledQueue.then(run, run);
+    this.handledQueue = next.catch(() => undefined);
+    return next;
   }
 
   /** A device's messages no longer decrypt: start a fresh session with it, which it adopts with our next message. */

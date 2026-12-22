@@ -3,6 +3,8 @@ import { actions, errorText, notify, useApp } from '../lib/engine';
 import type { LocalMessage } from '../lib/idb';
 import { analyseAudio, formatBytes, formatDuration, recorderMime } from '../lib/media';
 import { IconX } from './icons';
+import { Viewer } from './kit';
+import { useOverlay } from '../lib/overlays';
 
 function Progress({ value, label }: { value: number; label: string }) {
   return (
@@ -75,7 +77,7 @@ function ViewOnceItem({ m }: { m: LocalMessage }) {
         </span>
       </button>
       {open && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-black" onContextMenu={(e) => e.preventDefault()}>
+        <Viewer onClose={close} className="flex flex-col bg-black" onContextMenu={(e) => (e.preventDefault(), e.stopPropagation())}>
           <div className="flex items-center justify-between px-4 pb-2 pt-[max(12px,env(safe-area-inset-top))] text-white">
             <span className="flex items-center gap-2 text-[14px] font-medium">
               <ViewOnceBadge size={18} /> View once · disappears when you close it
@@ -91,7 +93,7 @@ function ViewOnceItem({ m }: { m: LocalMessage }) {
               <video src={open.url} autoPlay playsInline controls controlsList="nodownload noplaybackrate" disablePictureInPicture className="max-h-full max-w-full" onEnded={close} />
             )}
           </div>
-        </div>
+        </Viewer>
       )}
     </>
   );
@@ -149,7 +151,7 @@ function AttachmentBody({ m }: { m: LocalMessage }) {
         </div>
         {progress}
         {zoom && url && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-6" onClick={() => setZoom(false)}>
+          <Viewer onClose={() => setZoom(false)} className="flex items-center justify-center bg-black/90 p-6" onClick={() => setZoom(false)} onContextMenu={(e) => e.stopPropagation()}>
             <img src={url} alt={a.name} className="max-h-full max-w-full object-contain" />
             <div className="absolute right-4 top-4 flex gap-2">
               <button className="btn !bg-white/10 !text-white" onClick={(e) => (e.stopPropagation(), saveAs(url, a.name))}>
@@ -159,7 +161,7 @@ function AttachmentBody({ m }: { m: LocalMessage }) {
                 <IconX />
               </button>
             </div>
-          </div>
+          </Viewer>
         )}
       </div>
     );
@@ -190,6 +192,8 @@ function AttachmentBody({ m }: { m: LocalMessage }) {
 }
 
 const SPEEDS = [1, 1.5, 2];
+/** The voice note or audio file playing now: starting another one pauses it. */
+let nowPlaying: HTMLAudioElement | null = null;
 
 export function VoicePlayer({ m, url }: { m: LocalMessage; url?: string }) {
   const a = (m.attachment ?? m.pendingAttachment)!;
@@ -199,12 +203,14 @@ export function VoicePlayer({ m, url }: { m: LocalMessage; url?: string }) {
   const [speed, setSpeed] = useState(1);
   const bars = a.waveform?.length ? a.waveform : Array.from({ length: 48 }, () => 40);
   const duration = a.durationMs ?? 0;
+  // Browsers report no length for audio they recorded themselves, so the length sent with the message is used.
+  const lengthOf = (el: HTMLAudioElement) => (Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration / 1000);
 
   useEffect(() => {
     if (!url) return;
     const el = new Audio(url);
     el.preload = 'metadata';
-    el.ontimeupdate = () => setPos(el.duration ? el.currentTime / el.duration : 0);
+    el.ontimeupdate = () => setPos(lengthOf(el) ? Math.min(1, el.currentTime / lengthOf(el)) : 0);
     el.onended = () => (setPlaying(false), setPos(0));
     el.onpause = () => setPlaying(false);
     el.onplay = () => setPlaying(true);
@@ -225,15 +231,21 @@ export function VoicePlayer({ m, url }: { m: LocalMessage; url?: string }) {
       return;
     }
     const el = audio.current!;
-    if (el.paused) await el.play();
-    else el.pause();
+    if (!el.paused) return el.pause();
+    if (nowPlaying !== el) nowPlaying?.pause();
+    nowPlaying = el;
+    try {
+      await el.play();
+    } catch (e) {
+      if ((e as DOMException).name !== 'AbortError') notify('This audio can’t be played in this browser. You can still save it.', 'error');
+    }
   }
 
   function seek(e: React.MouseEvent<HTMLDivElement>) {
     const el = audio.current;
-    if (!el || !el.duration) return;
+    if (!el || !lengthOf(el)) return;
     const r = e.currentTarget.getBoundingClientRect();
-    el.currentTime = ((e.clientX - r.left) / r.width) * el.duration;
+    el.currentTime = ((e.clientX - r.left) / r.width) * lengthOf(el);
   }
 
   return (
@@ -266,6 +278,7 @@ export function VoiceRecorder({ onCancel, onSend }: { onCancel: () => void; onSe
   const [elapsed, setElapsed] = useState(0);
   const [level, setLevel] = useState<number[]>([]);
   const [error, setError] = useState('');
+  useOverlay(onCancel);
   const rec = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: Blob[]; started: number; ctx: AudioContext; raf: number } | null>(null);
 
   useEffect(() => {

@@ -80,7 +80,51 @@ const VIS: Option<'everyone' | 'contacts' | 'nobody'>[] = [
   ['nobody', 'Nobody', 'Hidden from everyone. You also won’t see theirs.'],
 ];
 
+/** People this account has blocked, with a way to undo it. */
+function BlockedPeople({ onClose }: { onClose: () => void }) {
+  const conversations = useApp((s) => s.conversations);
+  const [list, setList] = useState<{ id: string; name: string }[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    void (async () => {
+      try {
+        const ids = await client.api<string[]>('/users/me/blocks');
+        const nameOf = async (id: string) =>
+          conversations.find((c) => c.peer === id)?.name ?? (await client.api<{ displayName: string | null }>(`/users/${id}`).then((u) => u.displayName, () => null)) ?? 'CONNECT user';
+        setList(await Promise.all(ids.map(async (id) => ({ id, name: await nameOf(id) }))));
+      } catch (e) {
+        setError(errorText(e));
+      }
+    })();
+  }, []);
+  return (
+    <Sheet title="Blocked people" onClose={onClose}>
+      {error ? <p className="py-6 text-center text-[14px] text-[#ef4444]">{error}</p> : !list ? <p className="py-6 text-center text-[14px] muted">Loading…</p> : list.length === 0 ? <p className="py-6 text-center text-[14px] muted">You haven’t blocked anyone.</p> : null}
+      {!!list?.length && (
+        <Group footer="They aren’t told when you block or unblock them. Messages they sent while blocked are not delivered.">
+          {list.map((p) => (
+            <Row key={p.id} icon={<Avatar name={p.name} size={36} userId={p.id} />} tint="transparent" title={p.name}>
+              <button
+                className="rounded-full px-3 py-1 text-[13px] font-semibold text-accent transition hover:bg-accent/10"
+                onClick={() =>
+                  void client.api(`/users/me/blocks/${p.id}`, { method: 'DELETE' }).then(
+                    () => (setList((l) => l!.filter((x) => x.id !== p.id)), notify(`${p.name} is unblocked.`)),
+                    (e) => notify(errorText(e), 'error'),
+                  )
+                }
+              >
+                Unblock
+              </button>
+            </Row>
+          ))}
+        </Group>
+      )}
+    </Sheet>
+  );
+}
+
 export function Settings() {
+  const [blocked, setBlocked] = useState(false);
   const { me, prefs } = useApp();
   const privacy = (me?.privacy ?? {}) as Record<string, string | boolean>;
   const [name, setName] = useState(me?.displayName ?? '');
@@ -164,6 +208,7 @@ export function Settings() {
         </Sheet>
       )}
 
+      {blocked && <BlockedPeople onClose={() => setBlocked(false)} />}
       {changingPassword && <ChangePassword onClose={() => setChangingPassword(false)} />}
       {wallpaper && <WallpaperSheet onClose={() => setWallpaper(false)} />}
       <Section title="Appearance">
@@ -227,6 +272,7 @@ export function Settings() {
         <Select icon={ic(IconChat)} description="Who can start a new conversation with you." label="Who can contact me" value={(privacy.whoCanContact as 'everyone') ?? 'everyone'} options={VIS} onChange={(v) => savePrivacy({ whoCanContact: v })} />
         <Toggle icon={ic(IconCheck)} hint="If off, you won’t see other people’s either." label="Read receipts" checked={privacy.readReceipts !== false} onChange={(v) => savePrivacy({ readReceipts: v })} />
         <Toggle icon={ic(IconKeyboard)} label="Typing indicators" checked={privacy.typingIndicators !== false} onChange={(v) => savePrivacy({ typingIndicators: v })} />
+        <Row icon={ic(IconUser)} title="Blocked people" chevron onClick={() => setBlocked(true)} />
       </Section>
 
       <Section title="App lock" footer="The PIN and lock time apply to all your signed-in devices. Fingerprint or face is set up on each device. Hidden chats need this PIN. Browsers cannot block screenshots, so CONNECT does not claim to.">
@@ -383,7 +429,7 @@ export function Settings() {
       <Section title="Account">
         <Row icon={ic(IconMail)} title="Email" value={me?.email} />
         <Row icon={ic(IconKey)} title="Change password" chevron onClick={() => setChangingPassword(true)} />
-        <Row icon={ic(IconLogout)} tint="#8e8e93" title="Sign out of this device" onClick={() => actions.logout()} />
+        <Row icon={ic(IconLogout)} tint="#8e8e93" title="Sign out of this device" onClick={() => confirm('Sign out of this device? The chats stored on it are erased. They stay on your other signed-in devices and in any backup you made.') && void actions.logout()} />
         <Row
           danger
           icon={ic(IconTrash)}

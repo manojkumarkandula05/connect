@@ -5,7 +5,7 @@ import { ApiRequestError, BackupError, ConnectClient, MediaError, decryptBackup,
 import type { Attachment, AuthResult, Platform, Content, EmailCodePurpose, GroupInfo, MediaLimits, Wallpaper } from '@connect/protocol';
 import { handleCallSignal } from './calls';
 import { prepareFile, type PreparedFile } from './media';
-import { db, idbKV, wipeLocalData, type Conversation, type LocalMessage, type MessageStatus } from './idb';
+import { checkDb, db, idbKV, wipeLocalData, type Conversation, type LocalMessage, type MessageStatus } from './idb';
 import { applySharedLock, getLock, sharedLock } from './applock';
 
 const API_BASE = import.meta.env.VITE_API_URL || window.location.origin;
@@ -140,9 +140,11 @@ export const useApp = create<State>(() => ({
 const set = useApp.setState;
 const get = useApp.getState;
 
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 export function notify(text: string, kind: 'info' | 'error' = 'info') {
   set({ notice: { kind, text } });
-  setTimeout(() => get().notice?.text === text && set({ notice: null }), 5000);
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => set({ notice: null }), 5000);
 }
 
 export function errorText(e: unknown) {
@@ -165,6 +167,14 @@ async function readConversations() {
   const all = (await (await db()).getAll('conversations')).map((c) => (c.nickname ? { ...c, realName: c.name, name: c.nickname } : c));
   set({ conversations: all.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastMessageAt - a.lastMessageAt) });
   watchPresence();
+  showUnreadCount(all.reduce((n, c) => n + (c.muted || c.hidden || c.archived ? 0 : c.unread), 0));
+}
+
+/** Unread count on the app icon (installed apps) and in the browser tab. */
+function showUnreadCount(n: number) {
+  document.title = n ? `(${n}) CONNECT` : 'CONNECT';
+  const nav = navigator as Navigator & { setAppBadge?(n: number): Promise<void>; clearAppBadge?(): Promise<void> };
+  void (n ? nav.setAppBadge?.(n) : nav.clearAppBadge?.())?.catch(() => undefined);
 }
 
 /** Online dots and "playing…" for everyone in the chat list, not only the open chat. Subscriptions live on the socket, so they restart on reconnect. */
@@ -184,17 +194,33 @@ function watchPresence(reset = false) {
     .catch(() => peers.forEach((p) => presenceWatched.delete(p)));
 }
 
+/** Changes made while a chat is being read from storage, so they are not lost when the result is shown. */
+const loads = new Set<Map<string, LocalMessage | null>>();
+
 async function loadMessages(peer: string) {
-  const d = await db();
-  const msgs = await d.getAllFromIndex('messages', 'byPeer', IDBKeyRange.bound([peer, 0], [peer, Number.MAX_SAFE_INTEGER]));
-  const urls = { ...get().mediaUrls };
-  for (const m of msgs) {
-    if ((m.attachment || m.pendingAttachment) && !urls[m.id]) {
-      const blob = await d.get('blobs', m.id);
-      if (blob) urls[m.id] = URL.createObjectURL(blob);
-    }
+  const changes = new Map<string, LocalMessage | null>();
+  loads.add(changes);
+  try {
+    const d = await db();
+    const stored = await d.getAllFromIndex('messages', 'byPeer', IDBKeyRange.bound([peer, 0], [peer, Number.MAX_SAFE_INTEGER]));
+    const media = stored.filter((m) => (m.attachment || m.pendingAttachment) && !get().mediaUrls[m.id]).reverse();
+    const showMedia = async (list: LocalMessage[]) => {
+      const blobs = await Promise.all(list.map((m) => d.get('blobs', m.id)));
+      const urls = { ...get().mediaUrls };
+      list.forEach((m, i) => blobs[i] && !urls[m.id] && (urls[m.id] = URL.createObjectURL(blobs[i]!)));
+      set({ mediaUrls: urls });
+    };
+    // The newest photos come with the messages; older ones follow, so a chat full of media still opens at once.
+    await showMedia(media.slice(0, 30));
+    if (get().activePeer !== peer) return;
+    const list = stored.filter((m) => !changes.has(m.id)).concat([...changes.values()].filter((m): m is LocalMessage => m?.peer === peer));
+    set({ messages: list.sort((a, b) => a.sentAt - b.sentAt) });
+    void (async () => {
+      for (let i = 30; i < media.length && get().activePeer === peer; i += 30) await showMedia(media.slice(i, i + 30));
+    })();
+  } finally {
+    loads.delete(changes);
   }
-  if (get().activePeer === peer) set({ messages: msgs, mediaUrls: urls });
 }
 
 export async function putMessage(m: LocalMessage) {
@@ -204,13 +230,22 @@ export async function putMessage(m: LocalMessage) {
 
 /** Changes a stored message in one step, so two updates at the same moment (sent, then delivered) can't undo each other. */
 async function patchMessage(id: string, fn: (m: LocalMessage) => LocalMessage | null | undefined) {
+  return (await patchMessages([id], fn))[0];
+}
+/** The same for many messages at once: one write and one redraw, however many there are. Returns the ones that changed. */
+async function patchMessages(ids: string[], fn: (m: LocalMessage) => LocalMessage | null | undefined) {
   const tx = (await db()).transaction('messages', 'readwrite');
-  const m = await tx.store.get(id);
-  const next = m && fn(m);
-  if (next) await tx.store.put(next);
+  const changed: LocalMessage[] = [];
+  for (const id of ids) {
+    const m = await tx.store.get(id);
+    const next = m && fn(m);
+    if (!next) continue;
+    void tx.store.put(next);
+    changed.push(next);
+  }
   await tx.done;
-  if (next) showMessage(next);
-  return next || undefined;
+  if (changed.length) showMessages(changed);
+  return changed;
 }
 
 /** Messages with something due later (disappearing or scheduled), so the clock below needn't read every message each second. */
@@ -221,19 +256,29 @@ function trackTimed(m: LocalMessage) {
   else timed.delete(m.id);
 }
 
-function showMessage(m: LocalMessage) {
-  trackTimed(m);
-  if (get().activePeer === m.peer) {
-    const list = get().messages.filter((x) => x.id !== m.id);
-    list.push(m);
-    list.sort((a, b) => a.sentAt - b.sentAt);
-    set({ messages: list });
+const showMessage = (m: LocalMessage) => showMessages([m]);
+function showMessages(changed: LocalMessage[], own = true) {
+  if (own) for (const peer of new Set(changed.map((m) => m.peer))) tellTabs({ peer, ids: changed.filter((m) => m.peer === peer).map((m) => m.id) });
+  for (const m of changed) {
+    trackTimed(m);
+    for (const l of loads) l.set(m.id, m);
   }
+  const here = new Map(changed.filter((m) => m.peer === get().activePeer).map((m) => [m.id, m]));
+  if (!here.size) return;
+  // Known messages keep their place; new ones are added at the end, then everything is put in order of time.
+  const list = get().messages.map((x) => {
+    const next = here.get(x.id);
+    if (next) here.delete(x.id);
+    return next ?? x;
+  });
+  set({ messages: [...list, ...here.values()].sort((a, b) => a.sentAt - b.sentAt) });
 }
 
 async function removeMessage(m: LocalMessage) {
   await dropMedia(m);
   await (await db()).delete('messages', m.id);
+  tellTabs({ peer: m.peer, ids: [m.id] });
+  for (const l of loads) l.set(m.id, null);
   set({ messages: get().messages.filter((x) => x.id !== m.id) });
 }
 
@@ -291,9 +336,31 @@ export async function upsertConversation(peer: string, patch: Partial<Conversati
   const next = { ...cur, ...(typeof patch === 'function' ? patch(cur) : patch) };
   await tx.store.put(next);
   await tx.done;
+  tellTabs({});
   await loadConversations();
   return next;
 }
+
+/** CONNECT open in several tabs: they share one storage, so each tells the others what it changed there. */
+const tabs = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('connect');
+function tellTabs(change: { peer?: string; ids?: string[] }) {
+  tabs?.postMessage(change);
+}
+if (tabs)
+  tabs.onmessage = async ({ data }: MessageEvent<{ peer?: string; ids?: string[] }>) => {
+    if (!get().signedIn) return;
+    if (!data.peer) return void loadConversations();
+    if (data.peer !== get().activePeer || !data.ids) return;
+    const found = await Promise.all(data.ids.map(getMessage));
+    const gone = new Set(data.ids.filter((_, i) => !found[i]));
+    if (gone.size) set({ messages: get().messages.filter((m) => !gone.has(m.id)) });
+    const media = found.filter((m) => m?.attachment && !get().mediaUrls[m.id]) as LocalMessage[];
+    for (const m of media) {
+      const blob = await (await db()).get('blobs', m.id);
+      if (blob) set({ mediaUrls: { ...get().mediaUrls, [m.id]: URL.createObjectURL(blob) } });
+    }
+    showMessages(found.filter((m): m is LocalMessage => !!m), false);
+  };
 
 const ATTACHMENT_LABEL: Record<string, string> = { image: '📷 Photo', video: '🎬 Video', audio: '🎵 Audio', voice: '🎤 Voice message', file: '📄 File' };
 export const preview = (m: LocalMessage) => {
@@ -674,7 +741,7 @@ const asRead = (m: LocalMessage): LocalMessage => ({ ...m, status: 'read', ...(m
 /** Marks everything in a chat as read on this device and lets the others know. */
 async function markChatRead(peer: string) {
   const unread = await unreadIn(peer);
-  for (const m of unread) await patchMessage(m.id, asRead);
+  await patchMessages(unread.map((m) => m.id), asRead);
   const conv = get().conversations.find((c) => c.peer === peer);
   if (conv?.unread) await upsertConversation(peer, { unread: 0 });
   if (unread.length) await announceRead(peer, unread);
@@ -684,20 +751,15 @@ async function markChatRead(peer: string) {
 /** Another of our devices read messages: the same ones become read here, and their notifications go. */
 async function readElsewhere(what: { ids: string[] } | { peer: string; upTo: number }) {
   const peers = new Set<string>();
-  const done: string[] = [];
   const candidates = 'ids' in what ? what.ids : (await unreadIn(what.peer)).filter((m) => m.sentAt <= what.upTo).map((m) => m.id);
   if ('peer' in what) peers.add(what.peer);
-  for (const id of candidates) {
-    const m = await patchMessage(id, (x) => (x.fromMe || x.status === 'read' ? null : asRead(x)));
-    if (m) peers.add(m.peer);
-    done.push(id);
-  }
+  for (const m of await patchMessages(candidates, (x) => (x.fromMe || x.status === 'read' ? null : asRead(x)))) peers.add(m.peer);
   for (const peer of peers) {
     if (!get().conversations.some((c) => c.peer === peer)) continue;
     const left = (await unreadIn(peer)).length;
     await upsertConversation(peer, (c) => ({ unread: Math.min(c.unread, left) }));
   }
-  await dismissNotifications(done);
+  await dismissNotifications(candidates);
 }
 client.on('seen', ({ messageIds }) => void readElsewhere({ ids: messageIds }));
 
@@ -726,9 +788,10 @@ async function recoverStuck() {
 // Coming back to the app (phone unlocked, tab focused, network back): reconnect at once instead of waiting
 // for the back-off, so ticks and messages are current the moment you look.
 if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
+  document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
     client.wake();
+    await checkDb();
     // Whatever arrived in the open chat while the screen was off is being read now.
     const peer = get().activePeer;
     if (peer && !get().locked) void markChatRead(peer);
@@ -739,27 +802,25 @@ if (typeof document !== 'undefined') {
 
 client.on('content', (rc) => onContent(rc).then(() => set({ lastSyncAt: Date.now() })));
 client.on('receipt', async (r) => {
-  for (const id of r.messageIds) {
-    await patchMessage(id, (m) => {
-      if (!m.fromMe) return null;
-      let status: MessageStatus = r.status;
-      let receipts = m.receipts;
-      const conv = get().conversations.find((c) => c.peer === m.peer);
-      if (conv?.isGroup) {
-        // Group ticks: "delivered"/"read" once every other member's device has reported it.
-        receipts = { ...m.receipts };
-        if (receipts[r.fromUserId] !== 'read') receipts[r.fromUserId] = r.status;
-        const others = (conv.members ?? []).filter((x) => x.userId !== get().me?.id).map((x) => x.userId);
-        const all = (s: 'delivered' | 'read') => others.length > 0 && others.every((u) => receipts![u] === s || receipts![u] === 'read');
-        status = all('read') ? 'read' : all('delivered') ? 'delivered' : m.status;
-      }
-      if (!conv?.isGroup && STATUS_RANK[status] <= STATUS_RANK[m.status]) return null;
-      const next: LocalMessage = { ...m, receipts, status: STATUS_RANK[status] > STATUS_RANK[m.status] ? status : m.status };
-      // Disappearing timer for outgoing messages starts when the recipient reads them.
-      if (next.status === 'read' && m.expiresIn && !m.expiresAt) next.expiresAt = Date.now() + m.expiresIn * 1000;
-      return next;
-    });
-  }
+  await patchMessages(r.messageIds, (m) => {
+    if (!m.fromMe) return null;
+    let status: MessageStatus = r.status;
+    let receipts = m.receipts;
+    const conv = get().conversations.find((c) => c.peer === m.peer);
+    if (conv?.isGroup) {
+      // Group ticks: "delivered"/"read" once every other member's device has reported it.
+      receipts = { ...m.receipts };
+      if (receipts[r.fromUserId] !== 'read') receipts[r.fromUserId] = r.status;
+      const others = (conv.members ?? []).filter((x) => x.userId !== get().me?.id).map((x) => x.userId);
+      const all = (s: 'delivered' | 'read') => others.length > 0 && others.every((u) => receipts![u] === s || receipts![u] === 'read');
+      status = all('read') ? 'read' : all('delivered') ? 'delivered' : m.status;
+    }
+    if (!conv?.isGroup && STATUS_RANK[status] <= STATUS_RANK[m.status]) return null;
+    const next: LocalMessage = { ...m, receipts, status: STATUS_RANK[status] > STATUS_RANK[m.status] ? status : m.status };
+    // Disappearing timer for outgoing messages starts when the recipient reads them.
+    if (next.status === 'read' && m.expiresIn && !m.expiresAt) next.expiresAt = Date.now() + m.expiresIn * 1000;
+    return next;
+  });
 });
 client.on('outbox', async (item) => {
   set({ outbox: await client.outbox() });
@@ -767,10 +828,16 @@ client.on('outbox', async (item) => {
   await patchMessage(item.messageId, (m) => (STATUS_RANK[status] > STATUS_RANK[m.status] || (status === 'failed' && STATUS_RANK[m.status] < STATUS_RANK.sent) ? { ...m, status, error: status === 'failed' ? item.lastError : undefined } : null));
   if (item.status === 'sent') set({ lastSyncAt: Date.now() });
 });
+let lastStamp = 0;
+/** The time now, but never the same twice: messages sent together (several photos, a forward) keep their order. */
+const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 1));
+
+const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 client.on('typing', (t) => {
   const key = t.groupId ?? t.fromUserId;
+  clearTimeout(typingTimers.get(key));
   set({ typing: { ...get().typing, [key]: t.typing } });
-  if (t.typing) setTimeout(() => set({ typing: { ...get().typing, [key]: false } }), 6000);
+  if (t.typing) typingTimers.set(key, setTimeout(() => set({ typing: { ...get().typing, [key]: false } }), 6000));
 });
 client.on('group', async (e) => {
   if (e.kind === 'removed') {
@@ -789,8 +856,24 @@ client.on('connection', (s) => {
     set({ lastSyncAt: Date.now() });
     watchPresence(true);
     void sendReadNotices();
+    for (const id of [...waitingUploads]) void uploadAndSend(id);
+    if (get().ready) void refreshMe();
   }
 });
+
+// The own profile is kept on the device, so the app opens at once, with or without a connection.
+useApp.subscribe((s, prev) => void (s.me && s.me !== prev.me && s.signedIn && idbKV.set('me', s.me)));
+let meCheckedAt = 0;
+async function refreshMe(force = false) {
+  if (!get().signedIn || (!force && get().me && Date.now() - meCheckedAt < 10 * 60_000)) return;
+  try {
+    const me = await client.me();
+    meCheckedAt = Date.now();
+    if (get().signedIn) set({ me, needsProfile: !me.displayName });
+  } catch (e) {
+    if (!(e instanceof ApiRequestError && (e.status === 0 || e.status === 401 || e.status >= 500))) notify(errorText(e), 'error');
+  }
+}
 client.on('device', (d) => {
   // A newly signed-in device of ours gets this device's app lock, so every device asks for the same PIN.
   if (d.kind === 'linked') void sharedLock().then((l) => l && syncToOwnDevices({ appLock: l }));
@@ -863,7 +946,10 @@ export const actions = {
     applyAccent(prefs.accent);
     const session = await client.restore();
     if (session) {
-      set({ signedIn: true, outbox: await client.outbox() });
+      const me = (await idbKV.get<NonNullable<State['me']>>('me')) ?? null;
+      set({ signedIn: true, outbox: await client.outbox(), me, needsProfile: !!me && !me.displayName });
+      // Asks the browser not to clear the chats when the device runs low on space (Firefox would show a prompt).
+      if (!/Firefox/.test(navigator.userAgent)) void navigator.storage?.persist?.().catch(() => undefined);
       await loadConversations();
       client.connect();
       void recoverStuck();
@@ -875,13 +961,10 @@ export const actions = {
       void resumeUploads();
       void resumeLiveSos();
       void actions.loadGroups();
-      try {
-        const me = await client.me();
-        set({ me, needsProfile: !me.displayName });
-        void syncHistoryOnce();
-      } catch (e) {
-        if (!(e instanceof ApiRequestError && e.status === 0)) notify(errorText(e), 'error');
-      }
+      // Only the very first start needs to wait for the server.
+      if (me) void refreshMe(true);
+      else await refreshMe(true);
+      void syncHistoryOnce();
     }
     set({ ready: true });
   },
@@ -968,7 +1051,7 @@ export const actions = {
       id: client.newId(),
       conversationWith: peer,
       body,
-      sentAt: scheduleAt ?? Date.now(),
+      sentAt: scheduleAt ?? stamp(),
       ...flags,
       ...(conv?.timer ? { expiresIn: conv.timer } : {}),
       ...(scheduleAt ? { scheduledFor: scheduleAt } : {}),
@@ -987,7 +1070,13 @@ export const actions = {
       scheduledFor: scheduleAt,
     };
     await putMessage(m);
+    // The draft became this message: drop it here, and on our other devices if they were told about it.
+    const unsent = draftTimers.get(peer);
+    clearTimeout(unsent);
+    draftTimers.delete(peer);
+    const shared = draftShared.delete(peer) || (!!conv?.draft && !unsent);
     await upsertConversation(peer, { lastMessageAt: Math.max(conv?.lastMessageAt ?? 0, Date.now()), lastPreview: preview(m), draft: '' });
+    if (shared) void syncToOwnDevices({ conversation: { with: peer, draft: '' } });
     await sendTo(peer, content, scheduleAt ? { deliverAt: scheduleAt } : {});
   },
 
@@ -1004,12 +1093,12 @@ export const actions = {
   },
 
   async pinMessage(m: LocalMessage, pinned: boolean) {
-    await putMessage({ ...m, pinned });
+    await patchMessage(m.id, (x) => ({ ...x, pinned }));
     await sendTo(m.peer, { t: 'pin', id: client.newId(), target: m.id, pinned, sentAt: Date.now() });
   },
 
   async shareContact(peer: string, contact: { userId: string; name: string; phone?: string }) {
-    const content: Content = { t: 'contact', id: client.newId(), conversationWith: peer, contact, sentAt: Date.now() };
+    const content: Content = { t: 'contact', id: client.newId(), conversationWith: peer, contact, sentAt: stamp() };
     const m: LocalMessage = { id: content.id, peer, fromMe: true, kind: 'contact', body: '', contact, sentAt: content.sentAt, status: 'pending' };
     await putMessage(m);
     await upsertConversation(peer, { lastMessageAt: m.sentAt, lastPreview: preview(m) });
@@ -1028,7 +1117,7 @@ export const actions = {
       if (m.kind === 'text') await actions.sendText(peer, m.body, { forwarded: true });
       else if (m.kind === 'contact' && m.contact) await actions.shareContact(peer, m.contact);
       else if (m.kind === 'attachment' && m.attachment) {
-        const content: Content = { t: 'attachment', id: client.newId(), conversationWith: peer, attachment: m.attachment, sentAt: Date.now(), forwarded: true, ...(m.body ? { caption: m.body } : {}) };
+        const content: Content = { t: 'attachment', id: client.newId(), conversationWith: peer, attachment: m.attachment, sentAt: stamp(), forwarded: true, ...(m.body ? { caption: m.body } : {}) };
         const copy: LocalMessage = { id: content.id, peer, fromMe: true, kind: 'attachment', body: m.body, attachment: m.attachment, forwarded: true, sentAt: content.sentAt, status: 'pending' };
         const blob = await (await db()).get('blobs', m.id);
         if (blob) await attachBlob(copy.id, blob);
@@ -1154,29 +1243,29 @@ export const actions = {
   },
 
   async edit(m: LocalMessage, body: string) {
-    await putMessage({ ...m, body, edited: true });
+    await patchMessage(m.id, (x) => ({ ...x, body, edited: true, translation: undefined }));
     await sendTo(m.peer, { t: 'edit', id: client.newId(), target: m.id, body, sentAt: Date.now() });
   },
 
   async deleteForEveryone(m: LocalMessage) {
     await dropMedia(m);
-    await putMessage({ ...m, body: '', deleted: true, reactions: {}, attachment: undefined, pendingAttachment: undefined });
+    await patchMessage(m.id, (x) => ({ ...x, body: '', deleted: true, reactions: {}, attachment: undefined, pendingAttachment: undefined }));
     await sendTo(m.peer, { t: 'delete', id: client.newId(), target: m.id, sentAt: Date.now() });
   },
 
   async deleteForMe(m: LocalMessage) {
-    await dropMedia(m);
-    await (await db()).delete('messages', m.id);
-    set({ messages: get().messages.filter((x) => x.id !== m.id) });
+    await removeMessage(m);
   },
 
   async react(m: LocalMessage, emoji: string) {
     const me = get().me!.id;
     const remove = m.reactions?.[me] === emoji;
-    const reactions = { ...m.reactions };
-    if (remove) delete reactions[me];
-    else reactions[me] = emoji;
-    await putMessage({ ...m, reactions });
+    await patchMessage(m.id, (x) => {
+      const reactions = { ...x.reactions };
+      if (remove) delete reactions[me];
+      else reactions[me] = emoji;
+      return { ...x, reactions };
+    });
     await sendTo(m.peer, { t: 'reaction', id: client.newId(), target: m.id, emoji, remove, sentAt: Date.now() });
   },
 
@@ -1247,10 +1336,26 @@ export const actions = {
     await loadConversations();
   },
 
+  /** Finds messages by text or file name in all chats (hidden ones are left out). Runs only on this device. */
+  async searchMessages(query: string, limit = 40) {
+    const q = query.toLowerCase();
+    const open = new Set(get().conversations.filter((c) => !c.hidden).map((c) => c.peer));
+    const hits = (await (await db()).getAll('messages')).filter((m) => !m.deleted && open.has(m.peer) && (m.body.toLowerCase().includes(q) || (!m.viewOnce && (m.attachment ?? m.pendingAttachment)?.name.toLowerCase().includes(q))));
+    return hits.sort((a, b) => b.sentAt - a.sentAt).slice(0, limit);
+  },
+
   async saveDraft(peer: string, draft: string) {
     await upsertConversation(peer, { draft });
     clearTimeout(draftTimers.get(peer));
-    draftTimers.set(peer, setTimeout(() => void syncToOwnDevices({ conversation: { with: peer, draft } }), 1500));
+    draftTimers.set(
+      peer,
+      setTimeout(() => {
+        draftTimers.delete(peer);
+        if (draft) draftShared.add(peer);
+        else draftShared.delete(peer);
+        void syncToOwnDevices({ conversation: { with: peer, draft } });
+      }, 1500),
+    );
   },
 
   async retry(id: string) {
@@ -1290,7 +1395,7 @@ export const actions = {
   },
 
   async acknowledgeSos(m: LocalMessage) {
-    await putMessage({ ...m, sosAcknowledged: true });
+    await patchMessage(m.id, (x) => ({ ...x, sosAcknowledged: true }));
     await client.send(m.from ?? m.peer, { t: 'sos_ack', id: client.newId(), target: m.id, sentAt: Date.now() }, 'emergency');
   },
 
@@ -1405,6 +1510,10 @@ export const actions = {
 
 const uploading = new Set<string>();
 const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Chats whose draft our other devices know about. */
+const draftShared = new Set<string>();
+/** Uploads stopped by the connection; they go on by themselves when it is back. */
+const waitingUploads = new Set<string>();
 
 async function uploadAndSend(id: string) {
   if (uploading.has(id)) return;
@@ -1412,9 +1521,10 @@ async function uploadAndSend(id: string) {
   const blob = await (await db()).get('blobs', id);
   if (!m || !m.pendingAttachment || !blob) return;
   uploading.add(id);
+  waitingUploads.delete(id);
   setTransfer(id, { dir: 'up', progress: 0 });
   try {
-    await putMessage({ ...m, status: 'sending' });
+    await patchMessage(id, (x) => ({ ...x, status: 'sending', error: undefined }));
     const key = await uploadMedia(client, blob, {
       maxBytes: get().mediaLimits?.maxBytes,
       onProgress: (s, t) => setTransfer(id, { dir: 'up', progress: t ? s / t : 1 }),
@@ -1430,8 +1540,9 @@ async function uploadAndSend(id: string) {
       ...(m.expiresIn ? { expiresIn: m.expiresIn } : {}),
       ...(m.viewOnce ? { viewOnce: true } : {}),
     };
-    const latest = (await getMessage(id)) ?? m;
-    await putMessage({ ...latest, attachment, pendingAttachment: undefined, status: 'pending' });
+    // Deleted while it was uploading: don't send it after all.
+    const latest = await patchMessage(id, (x) => (x.deleted ? null : { ...x, attachment, pendingAttachment: undefined, status: 'pending' }));
+    if (!latest) return;
     await sendTo(m.peer, content);
     if (m.viewOnce) {
       // The sender cannot reopen view-once media either: the local copy goes once it is sent.
@@ -1439,8 +1550,12 @@ async function uploadAndSend(id: string) {
       await putMessage({ ...((await getMessage(id)) ?? latest), attachment: undefined, pendingAttachment: { ...m.pendingAttachment, name: '' }, viewOnceMediaId: attachment.mediaId });
     }
   } catch (e) {
-    const latest = (await getMessage(id)) ?? m;
-    await putMessage({ ...latest, status: 'failed', error: e instanceof MediaError || e instanceof Error ? e.message : 'Upload failed' });
+    const connection = e instanceof ApiRequestError && (e.status === 0 || e.status === 429 || e.status >= 500);
+    if (connection) {
+      waitingUploads.add(id);
+      setTimeout(() => waitingUploads.has(id) && void uploadAndSend(id), 30_000);
+    }
+    await patchMessage(id, (x) => (x.deleted ? null : { ...x, status: connection ? 'pending' : 'failed', error: connection ? undefined : e instanceof Error ? e.message : 'Upload failed' }));
   } finally {
     uploading.delete(id);
     setTransfer(id, null);
@@ -1548,7 +1663,7 @@ async function batteryLevel() {
 }
 
 async function sendLiveUpdate(share: LiveShare, location: typeof lastFix, ended = false) {
-  const sentAt = Date.now();
+  const sentAt = stamp();
   const battery = ended ? undefined : await batteryLevel();
   for (const t of share.targets) {
     // Updates expire on the server after an hour: a stale position is not worth delivering later.
