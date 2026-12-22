@@ -109,6 +109,11 @@ export async function createApp(opts: CreateAppOptions = {}): Promise<{ app: Nes
   app.setGlobalPrefix('api/v1', { exclude: ['health'] });
   app.useWebSocketAdapter(new RedisIoAdapter(app, config.REDIS_URL));
   app.enableShutdownHooks();
+  // Node closes idle connections after 5 s, just as a browser or the host's proxy may be reusing one: that request
+  // then fails for no visible reason. Keeping them open longer than the other side does avoids it.
+  const http = app.getHttpServer() as import('node:http').Server;
+  http.keepAliveTimeout = 120_000;
+  http.headersTimeout = 125_000;
   return { app, config, db, mail, ephemeral, blobs };
 }
 

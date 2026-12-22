@@ -76,24 +76,21 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
     }
 
     // Who must receive this: the 1:1 recipient or every group member, plus the sender's other devices.
-    let audience: string[];
-    if (msg.groupId) {
-      const { rows } = await this.db.query<{ user_id: string }>('SELECT user_id FROM group_members WHERE group_id = $1', [msg.groupId]);
-      if (!rows.some((r) => r.user_id === from.userId)) return { ok: false, error: 'not_a_member', message: 'You are no longer a member of this group.' };
-      audience = rows.map((r) => r.user_id);
-    } else {
-      const to = msg.recipientUserId!;
-      if (to !== from.userId) {
-        const { rows } = await this.db.query<{ who: string }>(`SELECT u.privacy->>'whoCanContact' AS who FROM users u WHERE u.id = $1`, [to]);
-        if (!rows[0]) return { ok: false, error: 'recipient_not_found', message: 'This user is no longer on CONNECT.' };
-      }
-      audience = [...new Set([to, from.userId])];
-    }
-
-    const { rows: devs } = await this.db.query<{ id: string; user_id: string }>(
-      'SELECT id, user_id FROM devices WHERE user_id = ANY($1::uuid[]) AND revoked_at IS NULL AND id <> $2',
-      [audience, from.deviceId],
+    // One query (the database is a network trip away, so every query saved is delivery time saved): each member of
+    // the audience with their devices, and whether they accept messages from the sender.
+    const { rows: people } = await this.db.query<{ user_id: string; id: string | null; muted: boolean }>(
+      `SELECT u.id AS user_id, d.id,
+              (u.id <> $1 AND (EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = u.id AND b.blocked_user_id = $1)
+                OR (u.privacy->>'whoCanContact' = 'nobody' AND $3::uuid IS NULL))) AS muted
+         FROM users u LEFT JOIN devices d ON d.user_id = u.id AND d.revoked_at IS NULL AND d.id <> $2
+        WHERE CASE WHEN $3::uuid IS NULL THEN u.id = $1 OR u.id = $4::uuid
+                   ELSE u.id IN (SELECT user_id FROM group_members WHERE group_id = $3::uuid) END`,
+      [from.userId, from.deviceId, msg.groupId ?? null, msg.recipientUserId ?? null],
     );
+    if (msg.groupId) {
+      if (!people.some((r) => r.user_id === from.userId)) return { ok: false, error: 'not_a_member', message: 'You are no longer a member of this group.' };
+    } else if (!people.some((r) => r.user_id === msg.recipientUserId)) return { ok: false, error: 'recipient_not_found', message: 'This user is no longer on CONNECT.' };
+    const devs = people.filter((r): r is typeof r & { id: string } => !!r.id);
     const required = new Map(devs.map((d) => [d.id, d.user_id]));
     const provided = new Set(msg.envelopes.map((e) => e.deviceId));
     const missingDevices = [...required.keys()].filter((id) => !provided.has(id));
@@ -105,17 +102,7 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
     }
 
     // Recipients who blocked the sender (or accept no contact) silently get nothing; the block is not revealed.
-    const others = [...new Set(devs.map((d) => d.user_id))].filter((u) => u !== from.userId);
-    const muted = new Set<string>();
-    if (others.length) {
-      const { rows } = await this.db.query<{ id: string }>(
-        `SELECT u.id FROM users u WHERE u.id = ANY($1::uuid[]) AND (
-           EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = u.id AND b.blocked_user_id = $2)
-           OR (u.privacy->>'whoCanContact' = 'nobody' AND $3::uuid IS NULL))`,
-        [others, from.userId, msg.groupId ?? null],
-      );
-      rows.forEach((r) => muted.add(r.id));
-    }
+    const muted = new Set(people.filter((r) => r.muted).map((r) => r.user_id));
 
     const now = new Date();
     const deliverAt = msg.deliverAt && msg.deliverAt > now.getTime() + 1000 ? new Date(msg.deliverAt) : null;
@@ -123,18 +110,16 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
       ? new Date(now.getTime() + msg.ttlSec * 1000)
       : new Date((deliverAt ?? now).getTime() + this.cfg.ENVELOPE_TTL_DAYS * 86_400_000);
 
-    const inserted = await this.db.transaction(async (tx) => {
-      const dedup = await tx.query('INSERT INTO message_dedup (sender_device_id, message_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING message_id', [from.deviceId, msg.messageId]);
-      if (!dedup.rows.length) return null;
-      const rows: (EnvelopeRow & { recipient_device_id: string; held: boolean })[] = [];
-      for (const e of msg.envelopes) {
+    const rows = msg.envelopes
+      .filter((e) => !muted.has(required.get(e.deviceId)!))
+      .map((e) => {
         const owner = required.get(e.deviceId)!;
-        if (muted.has(owner)) continue;
         // The sender's own devices see a scheduled message immediately (so it can be shown and cancelled).
         const held = !!deliverAt && owner !== from.userId;
-        const row = {
+        return {
           id: randomUUID(),
           recipient_device_id: e.deviceId,
+          recipient_user_id: owner,
           message_id: msg.messageId,
           sender_user_id: from.userId,
           sender_device_id: from.deviceId,
@@ -144,21 +129,24 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
           created_at: held ? deliverAt! : now,
           held,
         };
-        await tx.query(
-          `INSERT INTO envelopes (id, recipient_device_id, recipient_user_id, sender_user_id, sender_device_id, message_id, type, body, priority, created_at, expires_at, deliver_at, group_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-          [row.id, e.deviceId, owner, from.userId, from.deviceId, msg.messageId, e.type, e.body, msg.priority, now, expiresAt, held ? deliverAt : null, msg.groupId ?? null],
-        );
-        rows.push(row);
-      }
-      return rows;
-    });
-
-    if (!inserted) return { ok: true, serverTimestamp: now.getTime(), duplicate: true };
+      });
+    // Remembering the message id and storing its envelopes is one statement: it happens completely or not at all.
+    const { rows: stored } = await this.db.query<{ fresh: number }>(
+      `WITH d AS (INSERT INTO message_dedup (sender_device_id, message_id) VALUES ($1::uuid,$2::uuid) ON CONFLICT DO NOTHING RETURNING message_id),
+            e AS (INSERT INTO envelopes (id, recipient_device_id, recipient_user_id, sender_user_id, sender_device_id, message_id, type, body, priority, created_at, expires_at, deliver_at, group_id)
+                  SELECT x.id, x.device, x.owner, $3::uuid, $1::uuid, $2::uuid, x.type, x.body, $4::text, $5::timestamptz, $6::timestamptz, CASE WHEN x.held THEN $7::timestamptz END, $8::uuid
+                    FROM jsonb_to_recordset($9::jsonb) AS x(id uuid, device uuid, owner uuid, type smallint, body text, held boolean)
+                   WHERE EXISTS (SELECT 1 FROM d)
+                  RETURNING 1)
+       SELECT (SELECT count(*)::int FROM d) AS fresh`,
+      [from.deviceId, msg.messageId, from.userId, msg.priority, now, expiresAt, deliverAt, msg.groupId ?? null, JSON.stringify(rows.map((r) => ({ id: r.id, device: r.recipient_device_id, owner: r.recipient_user_id, type: r.type, body: r.body, held: r.held })))],
+    );
+    if (!stored[0]?.fresh) return { ok: true, serverTimestamp: now.getTime(), duplicate: true };
+    const inserted = rows;
     for (const row of inserted) if (!row.held) this.bus.toDevice(row.recipient_device_id, SOCKET_EVENTS.envelope, toIncoming(row));
     // Short-lived traffic other than calls (ttl) is not worth waking a device for; calls are.
     const wake = inserted.filter((r) => !r.held && r.sender_user_id !== required.get(r.recipient_device_id)).map((r) => r.recipient_device_id);
-    if (msg.priority !== 'silent') void this.push.wake(wake, msg.priority === 'emergency');
+    if (msg.priority !== 'silent') void this.push.wake(wake, msg.priority === 'emergency', undefined, msg.messageId);
     return { ok: true, serverTimestamp: now.getTime() };
   }
 
@@ -179,7 +167,9 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
          RETURNING id, recipient_device_id, message_id, sender_user_id, sender_device_id, type, body, priority, created_at`,
       );
       for (const r of rows) this.bus.toDevice(r.recipient_device_id, SOCKET_EVENTS.envelope, toIncoming(r));
-      void this.push.wake(rows.filter((r) => r.priority !== 'silent').map((r) => r.recipient_device_id));
+      const due = new Map<string, string[]>();
+      for (const r of rows) if (r.priority !== 'silent') due.set(r.message_id, [...(due.get(r.message_id) ?? []), r.recipient_device_id]);
+      for (const [messageId, devices] of due) void this.push.wake(devices, false, undefined, messageId);
     } catch (e) {
       this.log.error(`Scheduler failed: ${(e as Error).message}`);
     }
@@ -230,6 +220,12 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
     return (rows as { id: string; payload: unknown }[]).sort((a, b) => Number(a.id) - Number(b.id)).map((r) => r.payload);
   }
 
+  /** Messages read on one of the user's devices: the others clear them at once (open apps by socket, closed ones by push). */
+  async seen(me: AccessClaims, messageIds: string[]) {
+    this.bus.toUser(me.userId, SOCKET_EVENTS.seen, { messageIds }, me.deviceId);
+    void this.push.clear(me.userId, me.deviceId, messageIds);
+  }
+
   async isBlocked(owner: string, other: string) {
     const { rows } = await this.db.query('SELECT 1 FROM blocks WHERE user_id = $1 AND blocked_user_id = $2', [owner, other]);
     return rows.length > 0;
@@ -238,6 +234,7 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
   private async sweep() {
     try {
       await this.db.query('DELETE FROM envelopes WHERE expires_at < now()');
+      await this.db.query(`DELETE FROM push_notified WHERE created_at < now() - interval '7 days'`);
       await this.db.query(`DELETE FROM receipt_queue WHERE created_at < now() - interval '7 days'`);
       await this.db.query(`DELETE FROM message_dedup WHERE created_at < now() - interval '${this.cfg.ENVELOPE_TTL_DAYS + 367} days'`);
       await this.db.query(`DELETE FROM email_challenges WHERE expires_at < now() - interval '1 hour'`);

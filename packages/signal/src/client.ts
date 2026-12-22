@@ -38,7 +38,11 @@ export class SignalClient {
   /** Serialises work per remote address; ratchet state must never be mutated concurrently. */
   private queues = new Map<string, Promise<unknown>>();
 
-  constructor(private kv: KV) {
+  /** `exclusive` runs a job under a named lock shared by every tab using the same storage (none needed for one process). */
+  constructor(
+    private kv: KV,
+    private exclusive: <T>(name: string, job: () => Promise<T>) => Promise<T> = (_name, job) => job(),
+  ) {
     this.store = new SignalStore(kv);
   }
 
@@ -143,7 +147,8 @@ export class SignalClient {
 
   private serial<T>(key: string, job: () => Promise<T>): Promise<T> {
     const prev = this.queues.get(key) ?? Promise.resolve();
-    const next = prev.then(job, job);
+    const run = () => this.exclusive(`signal:${key}`, job);
+    const next = prev.then(run, run);
     this.queues.set(
       key,
       next.catch(() => undefined),

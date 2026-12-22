@@ -9,7 +9,19 @@ import { db, idbKV, wipeLocalData, type Conversation, type LocalMessage, type Me
 import { applySharedLock, getLock, sharedLock } from './applock';
 
 const API_BASE = import.meta.env.VITE_API_URL || window.location.origin;
-export const client = new ConnectClient(API_BASE, idbKV, { transports: ['websocket', 'polling'] });
+
+/** One job at a time per name across all open tabs (they share this device's keys and outbox). Never waits more than 5 s. */
+async function exclusive<T>(name: string, job: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) return job();
+  let started = false;
+  try {
+    return await navigator.locks.request(`connect:${name}`, { signal: AbortSignal.timeout?.(5000) }, () => ((started = true), job()));
+  } catch (e) {
+    if (started) throw e;
+    return job();
+  }
+}
+export const client = new ConnectClient(API_BASE, idbKV, { transports: ['websocket', 'polling'], exclusive });
 
 export interface Prefs {
   theme: 'system' | 'light' | 'dark';
@@ -141,7 +153,14 @@ export function errorText(e: unknown) {
 
 // ---------------- persistence helpers ----------------
 
-async function loadConversations() {
+let loadingConversations: Promise<void> | null = null;
+let nextLoad: Promise<void> | null = null;
+/** Refreshes the chat list. Calls made while one refresh runs share the next one, so a burst of messages stays quick. */
+function loadConversations(): Promise<void> {
+  if (!loadingConversations) return (loadingConversations = readConversations().finally(() => (loadingConversations = null)));
+  return (nextLoad ??= loadingConversations.catch(() => undefined).then(() => ((nextLoad = null), loadConversations())));
+}
+async function readConversations() {
   // A nickname replaces the contact's name everywhere in the app; the real name stays in realName.
   const all = (await (await db()).getAll('conversations')).map((c) => (c.nickname ? { ...c, realName: c.name, name: c.nickname } : c));
   set({ conversations: all.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastMessageAt - a.lastMessageAt) });
@@ -180,6 +199,30 @@ async function loadMessages(peer: string) {
 
 export async function putMessage(m: LocalMessage) {
   await (await db()).put('messages', m);
+  showMessage(m);
+}
+
+/** Changes a stored message in one step, so two updates at the same moment (sent, then delivered) can't undo each other. */
+async function patchMessage(id: string, fn: (m: LocalMessage) => LocalMessage | null | undefined) {
+  const tx = (await db()).transaction('messages', 'readwrite');
+  const m = await tx.store.get(id);
+  const next = m && fn(m);
+  if (next) await tx.store.put(next);
+  await tx.done;
+  if (next) showMessage(next);
+  return next || undefined;
+}
+
+/** Messages with something due later (disappearing or scheduled), so the clock below needn't read every message each second. */
+const timed = new Map<string, number>();
+function trackTimed(m: LocalMessage) {
+  const due = Math.min(m.scheduledFor ?? Infinity, m.expiresAt ?? Infinity);
+  if (due < Infinity) timed.set(m.id, due);
+  else timed.delete(m.id);
+}
+
+function showMessage(m: LocalMessage) {
+  trackTimed(m);
   if (get().activePeer === m.peer) {
     const list = get().messages.filter((x) => x.id !== m.id);
     list.push(m);
@@ -226,8 +269,8 @@ export async function getMessage(id: string) {
 
 export async function upsertConversation(peer: string, patch: Partial<Conversation> | ((c: Conversation) => Partial<Conversation>)) {
   const d = await db();
-  let c = await d.get('conversations', peer);
-  if (!c) {
+  let c: Conversation | undefined;
+  if (!(await d.get('conversations', peer))) {
     let name = 'Unknown';
     try {
       const u = await client.api<{ displayName: string | null }>(`/users/${peer}`);
@@ -242,8 +285,12 @@ export async function upsertConversation(peer: string, patch: Partial<Conversati
     }
     c ??= { peer, name, lastMessageAt: 0, lastPreview: '', unread: 0 };
   }
-  const next = { ...c, ...(typeof patch === 'function' ? patch(c) : patch) };
-  await d.put('conversations', next);
+  // Read and written in one step: another change may have happened meanwhile.
+  const tx = d.transaction('conversations', 'readwrite');
+  const cur = (await tx.store.get(peer)) ?? c ?? { peer, name: 'Unknown', lastMessageAt: 0, lastPreview: '', unread: 0 };
+  const next = { ...cur, ...(typeof patch === 'function' ? patch(cur) : patch) };
+  await tx.store.put(next);
+  await tx.done;
   await loadConversations();
   return next;
 }
@@ -422,7 +469,7 @@ async function onContent(rc: ReceivedContent) {
       }));
       if (m.attachment && !m.viewOnce && shouldAutoDownload(m.attachment)) void actions.download(m.id);
       if (!rc.fromMe) {
-        if (visible) void client.sendReceipt(rc.fromUserId, [m.id], 'read');
+        if (visible) void announceRead(rc.peerUserId, [m]);
         else if (document.visibilityState === 'visible' && (c.t === 'sos' || !get().conversations.find((x) => x.peer === rc.peerUserId)?.muted)) playTone();
         showNotification(rc.peerUserId, m);
       }
@@ -448,11 +495,13 @@ async function onContent(rc: ReceivedContent) {
     case 'reaction': {
       const target = await getMessage(c.target);
       if (!target) return;
-      const reactions = { ...target.reactions };
       const who = rc.fromUserId;
-      if (c.remove) delete reactions[who];
-      else reactions[who] = c.emoji;
-      await putMessage({ ...target, reactions });
+      await patchMessage(c.target, (m) => {
+        const reactions = { ...m.reactions };
+        if (c.remove) delete reactions[who];
+        else reactions[who] = c.emoji;
+        return { ...m, reactions };
+      });
       return;
     }
     case 'timer':
@@ -491,7 +540,7 @@ async function onContent(rc: ReceivedContent) {
       return;
     }
     case 'game':
-      await onGameContent(rc);
+      void onGameContent(rc).catch((e) => console.error(e));
       return;
     case 'sos_ack': {
       const target = await getMessage(c.target);
@@ -504,15 +553,19 @@ async function onContent(rc: ReceivedContent) {
         const { with: peer, wallpaper, nickname, ...flags } = c.conversation;
         if (Object.keys(flags).length) await upsertConversation(peer, flags);
         if (nickname !== undefined) await upsertConversation(peer, { nickname: nickname?.trim() || undefined });
-        if (wallpaper !== undefined) await receiveWallpaper(peer, wallpaper);
+        if (wallpaper !== undefined) void receiveWallpaper(peer, wallpaper);
       }
       if (c.prefs) {
         const patch: Record<string, unknown> = {};
         for (const k of SYNCED_PREFS) if (k in c.prefs) patch[k] = c.prefs[k];
         await actions.setPrefs(patch as Partial<Prefs>, false);
       }
-      if (c.read) await upsertConversation(c.read.with, { unread: 0 });
-      if (c.history && (!c.history.forDevice || c.history.forDevice === client.session?.deviceId)) await receiveHistory(c.history);
+      if (c.read) await readElsewhere({ peer: c.read.with, upTo: c.read.upTo });
+      if (c.history && (!c.history.forDevice || c.history.forDevice === client.session?.deviceId)) {
+        // Downloaded in the background: new messages must not wait for a long history. Kept until done, in case the app closes.
+        await idbKV.set('history.incoming', c.history);
+        void receiveHistory(c.history);
+      }
       if (c.historyRequest && rc.fromDeviceId !== client.session?.deviceId) void sendHistory(rc.fromDeviceId).catch(() => undefined);
       if (c.appLock !== undefined) {
         await applySharedLock(c.appLock);
@@ -542,60 +595,176 @@ function showNotification(peer: string, m: LocalMessage) {
     vibrate: m.kind === 'sos' ? [400, 150, 400, 150, 400] : [180, 90, 180],
     icon: '/pwa-192x192.png',
     badge: '/pwa-64x64.png',
-    data: { peer, page: true, at: Date.now() },
-  } as NotificationOptions;
+    data: { peer, page: true, at: Date.now(), ids: [m.id] },
+  } as NotificationOptions & { data: { ids: string[] } };
   // Android and installed apps only allow notifications through the service worker.
   void (async () => {
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
-    if (reg) return reg.showNotification(title, opts);
+    if (reg) {
+      // Keeps the ids of the messages the replaced notification stood for: it goes away once all of them are read.
+      const old = (await reg.getNotifications({ tag: opts.tag })).flatMap((n) => (n.data as { ids?: string[] } | null)?.ids ?? []);
+      opts.data.ids = [...new Set([...old, m.id])];
+      return reg.showNotification(title, opts);
+    }
     try {
-      new Notification(title, opts);
+      pageNotifications.push({ ids: [m.id], n: new Notification(title, opts) });
     } catch {
       /* not allowed here */
     }
   })().catch(() => undefined);
 }
 
+const pageNotifications: { ids: string[]; n: Notification }[] = [];
+
+/** Takes down notifications for messages that have been read (here or on another device). */
+async function dismissNotifications(ids: string[]) {
+  for (const p of pageNotifications.splice(0)) {
+    if (p.ids.some((id) => ids.includes(id))) p.n.close();
+    else pageNotifications.push(p);
+  }
+  if (!('serviceWorker' in navigator)) return;
+  const reg = await navigator.serviceWorker.getRegistration();
+  reg?.active?.postMessage({ type: 'read', ids, all: !get().conversations.some((c) => c.unread > 0) });
+}
+
+// ---------------- read state ----------------
+
+type ReadNotice = { to?: string; ids: string[] };
+let readChain: Promise<unknown> = Promise.resolve();
+/** Read receipts (`to` = the author) and "seen" notices for our own devices; kept until the server has them. */
+function sendReadNotices(add: ReadNotice[] = []) {
+  const run = async () => {
+    const queue = [...((await idbKV.get<ReadNotice[]>('read.queue')) ?? []), ...add];
+    if (!queue.length) return;
+    await idbKV.set('read.queue', queue.slice(-500));
+    const left: ReadNotice[] = [];
+    for (const n of queue) {
+      const ok = n.to ? await client.sendReceipt(n.to, n.ids, 'read') : await client.sendSeen(n.ids).then(() => true, () => false);
+      if (!ok) left.push(n);
+    }
+    await idbKV.set('read.queue', left.slice(-500));
+  };
+  return (readChain = readChain.then(run, run));
+}
+
+const readSyncs = new Map<string, number>();
+/** Tells everyone concerned that these messages were just read here: their authors, and our own other devices. */
+async function announceRead(peer: string, read: LocalMessage[]) {
+  if (!read.length) return;
+  const ids = read.map((m) => m.id);
+  void dismissNotifications(ids);
+  const byAuthor = new Map<string, string[]>();
+  for (const m of read) byAuthor.set(m.from ?? peer, [...(byAuthor.get(m.from ?? peer) ?? []), m.id]);
+  void sendReadNotices([{ ids }, ...[...byAuthor].map(([to, list]) => ({ to, ids: list }))]);
+  // The encrypted note reaches devices that are offline now. One per burst is enough.
+  const upTo = Math.max(...read.map((m) => m.sentAt));
+  if (readSyncs.has(peer)) return void readSyncs.set(peer, Math.max(upTo, readSyncs.get(peer)!));
+  readSyncs.set(peer, upTo);
+  setTimeout(() => {
+    const latest = readSyncs.get(peer)!;
+    readSyncs.delete(peer);
+    void syncToOwnDevices({ read: { with: peer, upTo: latest } });
+  }, 300);
+}
+
+const unreadIn = async (peer: string) =>
+  (await (await db()).getAllFromIndex('messages', 'byPeer', IDBKeyRange.bound([peer, 0], [peer, Number.MAX_SAFE_INTEGER]))).filter((m) => !m.fromMe && m.status !== 'read');
+const asRead = (m: LocalMessage): LocalMessage => ({ ...m, status: 'read', ...(m.expiresIn && !m.expiresAt ? { expiresAt: Date.now() + m.expiresIn * 1000 } : {}) });
+
+/** Marks everything in a chat as read on this device and lets the others know. */
+async function markChatRead(peer: string) {
+  const unread = await unreadIn(peer);
+  for (const m of unread) await patchMessage(m.id, asRead);
+  const conv = get().conversations.find((c) => c.peer === peer);
+  if (conv?.unread) await upsertConversation(peer, { unread: 0 });
+  if (unread.length) await announceRead(peer, unread);
+  else if (conv?.unread) void syncToOwnDevices({ read: { with: peer, upTo: Date.now() } });
+}
+
+/** Another of our devices read messages: the same ones become read here, and their notifications go. */
+async function readElsewhere(what: { ids: string[] } | { peer: string; upTo: number }) {
+  const peers = new Set<string>();
+  const done: string[] = [];
+  const candidates = 'ids' in what ? what.ids : (await unreadIn(what.peer)).filter((m) => m.sentAt <= what.upTo).map((m) => m.id);
+  if ('peer' in what) peers.add(what.peer);
+  for (const id of candidates) {
+    const m = await patchMessage(id, (x) => (x.fromMe || x.status === 'read' ? null : asRead(x)));
+    if (m) peers.add(m.peer);
+    done.push(id);
+  }
+  for (const peer of peers) {
+    if (!get().conversations.some((c) => c.peer === peer)) continue;
+    const left = (await unreadIn(peer)).length;
+    await upsertConversation(peer, (c) => ({ unread: Math.min(c.unread, left) }));
+  }
+  await dismissNotifications(done);
+}
+client.on('seen', ({ messageIds }) => void readElsewhere({ ids: messageIds }));
+
+/** Rebuilds what was sent for a message, to send it again (same id, so nobody gets it twice). */
+function contentOf(m: LocalMessage): Content | null {
+  const base = { id: m.id, conversationWith: m.peer, sentAt: m.sentAt };
+  const flags = { ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.forwarded ? { forwarded: true } : {}), ...(m.expiresIn ? { expiresIn: m.expiresIn } : {}) };
+  if (m.kind === 'text') return { t: 'text', ...base, body: m.body, ...flags };
+  if (m.kind === 'contact' && m.contact) return { t: 'contact', ...base, contact: m.contact };
+  if (m.kind === 'attachment' && m.attachment) return { t: 'attachment', ...base, attachment: m.attachment, ...(m.body ? { caption: m.body } : {}), ...flags, ...(m.viewOnce ? { viewOnce: true } : {}) };
+  return null;
+}
+
+/** Messages shown as "sending" that are no longer in the outbox would wait for ever: send recent ones, and offer a retry on older ones. */
+async function recoverStuck() {
+  const queued = new Set((await client.outbox()).map((i) => i.messageId));
+  for (const m of await (await db()).getAll('messages')) {
+    trackTimed(m);
+    if (!m.fromMe || (m.status !== 'pending' && m.status !== 'sending') || m.pendingAttachment || m.scheduledFor || m.deleted || queued.has(m.id)) continue;
+    const content = Date.now() - m.sentAt < 24 * 3600_000 ? contentOf(m) : null;
+    if (content) await sendTo(m.peer, content).catch(() => undefined);
+    else await patchMessage(m.id, (x) => ({ ...x, status: 'failed', error: 'Not sent' }));
+  }
+}
+
 // Coming back to the app (phone unlocked, tab focused, network back): reconnect at once instead of waiting
 // for the back-off, so ticks and messages are current the moment you look.
 if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && client.wake());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    client.wake();
+    // Whatever arrived in the open chat while the screen was off is being read now.
+    const peer = get().activePeer;
+    if (peer && !get().locked) void markChatRead(peer);
+  });
   window.addEventListener('online', () => client.wake());
   window.addEventListener('focus', () => client.wake());
 }
 
-client.on('content', (rc) => void onContent(rc).then(() => set({ lastSyncAt: Date.now() })));
+client.on('content', (rc) => onContent(rc).then(() => set({ lastSyncAt: Date.now() })));
 client.on('receipt', async (r) => {
   for (const id of r.messageIds) {
-    const m = await getMessage(id);
-    if (!m || !m.fromMe) continue;
-    const conv = get().conversations.find((c) => c.peer === m.peer);
-    if (conv?.isGroup) {
-      // Group ticks: "delivered"/"read" once every other member's device has reported it.
-      const receipts = { ...m.receipts };
-      if (receipts[r.fromUserId] !== 'read') receipts[r.fromUserId] = r.status;
-      const others = (conv.members ?? []).filter((x) => x.userId !== get().me?.id).map((x) => x.userId);
-      const all = (s: 'delivered' | 'read') => others.length > 0 && others.every((u) => receipts[u] === s || receipts[u] === 'read');
-      const status: MessageStatus = all('read') ? 'read' : all('delivered') ? 'delivered' : m.status;
+    await patchMessage(id, (m) => {
+      if (!m.fromMe) return null;
+      let status: MessageStatus = r.status;
+      let receipts = m.receipts;
+      const conv = get().conversations.find((c) => c.peer === m.peer);
+      if (conv?.isGroup) {
+        // Group ticks: "delivered"/"read" once every other member's device has reported it.
+        receipts = { ...m.receipts };
+        if (receipts[r.fromUserId] !== 'read') receipts[r.fromUserId] = r.status;
+        const others = (conv.members ?? []).filter((x) => x.userId !== get().me?.id).map((x) => x.userId);
+        const all = (s: 'delivered' | 'read') => others.length > 0 && others.every((u) => receipts![u] === s || receipts![u] === 'read');
+        status = all('read') ? 'read' : all('delivered') ? 'delivered' : m.status;
+      }
+      if (!conv?.isGroup && STATUS_RANK[status] <= STATUS_RANK[m.status]) return null;
       const next: LocalMessage = { ...m, receipts, status: STATUS_RANK[status] > STATUS_RANK[m.status] ? status : m.status };
-      if (next.status === 'read' && m.expiresIn && !m.expiresAt) next.expiresAt = Date.now() + m.expiresIn * 1000;
-      await putMessage(next);
-      continue;
-    }
-    if (STATUS_RANK[r.status] > STATUS_RANK[m.status]) {
-      const next: LocalMessage = { ...m, status: r.status };
       // Disappearing timer for outgoing messages starts when the recipient reads them.
-      if (r.status === 'read' && m.expiresIn && !m.expiresAt) next.expiresAt = Date.now() + m.expiresIn * 1000;
-      await putMessage(next);
-    }
+      if (next.status === 'read' && m.expiresIn && !m.expiresAt) next.expiresAt = Date.now() + m.expiresIn * 1000;
+      return next;
+    });
   }
 });
 client.on('outbox', async (item) => {
   set({ outbox: await client.outbox() });
-  const m = await getMessage(item.messageId);
-  if (!m) return;
   const status: MessageStatus = item.status === 'failed' ? 'failed' : item.status === 'sent' ? 'sent' : 'sending';
-  if (STATUS_RANK[status] > STATUS_RANK[m.status] || status === 'failed') await putMessage({ ...m, status, error: item.lastError });
+  await patchMessage(item.messageId, (m) => (STATUS_RANK[status] > STATUS_RANK[m.status] || (status === 'failed' && STATUS_RANK[m.status] < STATUS_RANK.sent) ? { ...m, status, error: status === 'failed' ? item.lastError : undefined } : null));
   if (item.status === 'sent') set({ lastSyncAt: Date.now() });
 });
 client.on('typing', (t) => {
@@ -619,6 +788,7 @@ client.on('connection', (s) => {
   if (s === 'online') {
     set({ lastSyncAt: Date.now() });
     watchPresence(true);
+    void sendReadNotices();
   }
 });
 client.on('device', (d) => {
@@ -627,6 +797,13 @@ client.on('device', (d) => {
 });
 client.on('device', (d) => notify(d.kind === 'linked' ? `New sign-in: ${d.device.name} (${d.device.platform}). If this wasn't you, remove it in Settings → Devices.` : `Device removed: ${d.device.name}`));
 client.on('identityChanged', ({ userId }) => set({ identityWarnings: { ...get().identityWarnings, [userId]: true } }));
+let historyAskedAt = 0;
+client.on('decryptError', () => {
+  // Another of our devices may well have the message: ask for its chats (missing ones are added here).
+  if (Date.now() - historyAskedAt < 10 * 60_000) return;
+  historyAskedAt = Date.now();
+  void syncToOwnDevices({ historyRequest: true });
+});
 client.on('decryptError', () => notify('A message could not be decrypted. Ask the sender to resend it.', 'error'));
 client.on('signedOut', ({ reason }) => {
   stopWatching();
@@ -637,10 +814,15 @@ client.on('signedOut', ({ reason }) => {
 
 // Disappearing messages: delete locally once their time is up.
 setInterval(async () => {
-  const d = await db();
   const now = Date.now();
+  const due = [...timed].filter(([, at]) => at <= now).map(([id]) => id);
+  if (!due.length) return;
+  const d = await db();
   let changed = false;
-  for (const m of await d.getAll('messages')) {
+  for (const id of due) {
+    timed.delete(id);
+    const m = await d.get('messages', id);
+    if (!m) continue;
     if (m.scheduledFor && m.scheduledFor <= now) {
       const released = { ...m, scheduledFor: undefined };
       await putMessage(released);
@@ -684,6 +866,8 @@ export const actions = {
       set({ signedIn: true, outbox: await client.outbox() });
       await loadConversations();
       client.connect();
+      void recoverStuck();
+      void idbKV.get<HistoryKey>('history.incoming').then((h) => h && receiveHistory(h));
       void client
         .api<MediaLimits>('/media/limits')
         .then((mediaLimits) => set({ mediaLimits }))
@@ -767,22 +951,8 @@ export const actions = {
     if (!peer) return;
     void loadWallpaper(peer);
     await loadMessages(peer);
-    const unreadIds = get()
-      .messages.filter((m) => !m.fromMe && m.status !== 'read')
-      .map((m) => m.id);
-    for (const m of get().messages) {
-      if (!m.fromMe && m.expiresIn && !m.expiresAt) await putMessage({ ...m, expiresAt: Date.now() + m.expiresIn * 1000, status: 'read' });
-      else if (!m.fromMe && m.status !== 'read') await putMessage({ ...m, status: 'read' });
-    }
-    // Read receipts go to each message's author (one per member in groups).
-    const byAuthor = new Map<string, string[]>();
-    for (const m of get().messages) if (unreadIds.includes(m.id)) byAuthor.set(m.from ?? peer, [...(byAuthor.get(m.from ?? peer) ?? []), m.id]);
-    for (const [author, ids] of byAuthor) void client.sendReceipt(author, ids, 'read');
+    await markChatRead(peer);
     const conv = get().conversations.find((c) => c.peer === peer);
-    if (conv?.unread) {
-      await upsertConversation(peer, { unread: 0 });
-      void syncToOwnDevices({ read: { with: peer, upTo: Date.now() } });
-    }
     if (conv?.isGroup) return;
     client
       .subscribePresence([peer])
@@ -1084,7 +1254,12 @@ export const actions = {
   },
 
   async retry(id: string) {
-    await client.retry(id);
+    if ((await client.outbox()).some((i) => i.messageId === id)) return client.retry(id);
+    const m = await getMessage(id);
+    const content = m && contentOf(m);
+    if (!content) throw new Error('This message can’t be sent again. Please write it once more.');
+    await patchMessage(id, (x) => ({ ...x, status: 'pending', error: undefined }));
+    await sendTo(m.peer, content);
   },
 
   async sendSos(peers: string[], body: string, location?: { lat: number; lng: number; accuracy?: number }, battery?: number, live = false) {
@@ -1450,7 +1625,9 @@ async function mergeHistory(conversations: Conversation[], messages: LocalMessag
   for (const m of messages) {
     if (!m?.id || (await d.get('messages', m.id))) continue;
     // Scheduled/pending state from the other device is not meaningful here.
-    await d.put('messages', { ...m, pendingAttachment: undefined, scheduledFor: undefined, status: m.status === 'pending' || m.status === 'sending' || m.status === 'failed' ? 'failed' : m.status });
+    const copy: LocalMessage = { ...m, pendingAttachment: undefined, scheduledFor: undefined, status: m.status === 'pending' || m.status === 'sending' || m.status === 'failed' ? 'failed' : m.status };
+    await d.put('messages', copy);
+    trackTimed(copy);
     added++;
   }
   for (const c of conversations) {
@@ -1465,6 +1642,7 @@ async function mergeHistory(conversations: Conversation[], messages: LocalMessag
     }
   }
   await loadConversations();
+  if (added && get().activePeer) await loadMessages(get().activePeer!);
   return added;
 }
 
@@ -1495,8 +1673,11 @@ async function receiveHistory(h: HistoryKey) {
     const json = await new Response(new Blob([gz as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
     const data = JSON.parse(json) as { v: number; conversations?: Conversation[]; messages?: LocalMessage[] };
     const added = await mergeHistory(data.conversations ?? [], data.messages ?? []);
+    await idbKV.del('history.incoming');
     if (added) notify(`Chats synced from your other device (${added} ${added === 1 ? 'message' : 'messages'}).`);
   } catch (e) {
+    // Connection trouble: tried again at the next start. Anything else will not get better.
+    if (!(e instanceof ApiRequestError && (e.status === 0 || e.status >= 500))) await idbKV.del('history.incoming');
     notify(`Could not sync chats from your other device: ${errorText(e)}`, 'error');
   } finally {
     set({ historySyncing: false });

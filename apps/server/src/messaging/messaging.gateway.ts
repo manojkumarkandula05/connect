@@ -2,7 +2,7 @@ import { Inject, Logger } from '@nestjs/common';
 import { type OnGatewayConnection, type OnGatewayDisconnect, type OnGatewayInit, WebSocketGateway } from '@nestjs/websockets';
 import type { Server, Socket } from 'socket.io';
 import { z } from 'zod';
-import { ActivitySchema, ReceiptSchema, SendMessageSchema, SOCKET_EVENTS, TypingSchema, type PrivacySettings } from '@connect/protocol';
+import { ActivitySchema, ReceiptSchema, SeenSchema, SendMessageSchema, SOCKET_EVENTS, TypingSchema, type PrivacySettings } from '@connect/protocol';
 import { DB, type Db } from '../db/db';
 import { EPHEMERAL, type EphemeralStore } from '../common/kv';
 import { TokenService, type AccessClaims } from '../auth/tokens';
@@ -13,6 +13,7 @@ import { RealtimeBus, deviceRoom, presenceRoom, userRoom } from './realtime';
 type AuthedSocket = Socket & { data: { auth: AccessClaims } };
 type Ack = (r: unknown) => void;
 
+const BACKLOG_BATCH = 200;
 const AckSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(500) });
 const CancelSchema = z.object({ messageId: z.string().uuid() });
 const PresenceSubSchema = z.object({ userIds: z.array(z.string().uuid()).max(200) });
@@ -22,7 +23,7 @@ const PresenceSubSchema = z.object({ userIds: z.array(z.string().uuid()).max(200
  * @SubscribeMessage) so every payload passes zod validation and every
  * handler replies through an ack callback with a typed result.
  */
-@WebSocketGateway({ cors: { origin: (process.env.CORS_ORIGINS ?? 'http://localhost:5173').split(','), credentials: true }, maxHttpBufferSize: 1_000_000 })
+@WebSocketGateway({ cors: { origin: (process.env.CORS_ORIGINS ?? 'http://localhost:5173').split(','), credentials: true }, maxHttpBufferSize: 1_000_000, pingInterval: 15_000, pingTimeout: 10_000 })
 export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   private log = new Logger('Gateway');
   /** Game each user is playing right now (in memory: it is only meaningful while they are connected). */
@@ -53,7 +54,22 @@ export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     // Register handlers synchronously, before any await, so no early event is dropped.
     this.on(socket, SOCKET_EVENTS.send, SendMessageSchema, (body) => this.messaging.send(me, body));
     this.on(socket, SOCKET_EVENTS.cancel, CancelSchema, async ({ messageId }) => ({ ok: true, cancelled: await this.messaging.cancel(me, messageId) }));
-    this.on(socket, SOCKET_EVENTS.ack, AckSchema, async ({ ids }) => ({ ok: true, deleted: await this.messaging.ack(me, ids) }));
+    let backlog = 0;
+    /** Sends the queue of messages that arrived while this device was away, a batch at a time (the next one once this one is confirmed). */
+    const drain = async () => {
+      const pending = await this.messaging.pending(me.deviceId, BACKLOG_BATCH);
+      backlog = pending.length === BACKLOG_BATCH ? BACKLOG_BATCH : 0;
+      for (const env of pending) socket.emit(SOCKET_EVENTS.envelope, env);
+    };
+    this.on(socket, SOCKET_EVENTS.ack, AckSchema, async ({ ids }) => {
+      const deleted = await this.messaging.ack(me, ids);
+      if (backlog > 0 && (backlog -= deleted) <= 0) await drain();
+      return { ok: true, deleted };
+    });
+    this.on(socket, SOCKET_EVENTS.seen, SeenSchema, async ({ messageIds }) => {
+      await this.messaging.seen(me, messageIds);
+      return { ok: true };
+    });
     this.on(socket, SOCKET_EVENTS.receipt, ReceiptSchema, async (r) => {
       if (r.status === 'read' && !(await this.privacy(me.userId)).readReceipts) return { ok: true };
       if (await this.messaging.isBlocked(r.toUserId, me.userId)) return { ok: true };
@@ -88,13 +104,13 @@ export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     });
 
     await socket.join([userRoom(me.userId), deviceRoom(me.deviceId)]);
+    // Waiting messages first: nothing else may delay them.
+    await drain();
     const online = await this.kv.setAdd(`online:${me.userId}`, socket.id);
-    if (online === 1) await this.broadcastPresence(me.userId, true);
-    await this.db.query('UPDATE devices SET last_seen_at = now() WHERE id = $1', [me.deviceId]);
-
-    // Flush the offline queue for this device.
-    const pending = await this.messaging.pending(me.deviceId);
-    for (const env of pending) socket.emit(SOCKET_EVENTS.envelope, env);
+    // It may have disconnected meanwhile, in which case its removal already ran.
+    if (!socket.connected) return void (await this.kv.setRemove(`online:${me.userId}`, socket.id));
+    if (online === 1) void this.broadcastPresence(me.userId, true);
+    void this.db.query('UPDATE devices SET last_seen_at = now() WHERE id = $1', [me.deviceId]).catch(() => undefined);
     // Ticks that changed while this device was away or asleep.
     for (const r of await this.messaging.pendingReceipts(me.deviceId)) socket.emit(SOCKET_EVENTS.receipt, r);
   }

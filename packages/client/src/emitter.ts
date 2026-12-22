@@ -8,6 +8,19 @@ export class Emitter<Events extends Record<string, unknown>> {
     return () => set.delete(fn as (p: never) => void);
   }
 
+  /** Like emit, but resolves once every listener has finished its work (a failing listener is logged, not thrown). */
+  async emitAsync<K extends keyof Events>(event: K, payload: Events[K]) {
+    await Promise.all(
+      [...(this.handlers.get(event) ?? [])].map(async (fn) => {
+        try {
+          await (fn as (p: Events[K]) => unknown)(payload);
+        } catch (e) {
+          console.error(`Listener for ${String(event)} failed`, e);
+        }
+      }),
+    );
+  }
+
   emit<K extends keyof Events>(event: K, payload: Events[K]) {
     for (const fn of this.handlers.get(event) ?? []) {
       try {

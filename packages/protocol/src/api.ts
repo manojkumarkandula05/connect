@@ -242,7 +242,11 @@ export const SOCKET_EVENTS = {
   cancel: 'message:cancel',
   groupEvent: 'group:event',
   activity: 'activity',
+  /** "I have read these": clears their notifications on the user's other devices (sent both ways). */
+  seen: 'message:seen',
 } as const;
+
+export const SeenSchema = z.object({ messageIds: z.array(z.string().uuid()).min(1).max(500) });
 
 /** What the user is doing right now, shown to people who can see them online: a game id, or null when they stop. */
 export const ActivitySchema = z.object({ game: z.string().regex(/^[a-z0-9-]{1,32}$/).nullable() });

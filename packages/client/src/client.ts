@@ -117,9 +117,15 @@ type Events = {
   decryptError: { fromUserId: string; fromDeviceId: string; error: string };
   identityChanged: { userId: string };
   signedOut: { reason: string };
+  /** Messages read on another of our own devices. */
+  seen: { messageIds: string[] };
 };
 
+/** Attempts for errors that are not about the connection. Connection trouble never uses these up: it waits and retries. */
 const MAX_SEND_ATTEMPTS = 8;
+const SEND_TIMEOUT_MS = 10_000;
+const isTransient = (e: unknown) =>
+  e instanceof Unreachable || (e instanceof ApiRequestError && (e.status === 0 || e.status === 401 || e.status === 408 || e.status === 429 || e.status >= 500));
 const uuid = () => crypto.randomUUID();
 
 /**
@@ -133,7 +139,23 @@ export class ConnectClient extends Emitter<Events> {
   session: Session | null = null;
   private socket?: Socket;
   private refreshing?: Promise<boolean>;
-  private flushing = false;
+  /** Conversations being sent right now: one message at a time within a chat, chats side by side. */
+  private lanes = new Set<string>();
+  /** Messages this app instance is sending. Anything else marked "sending" was cut off (app closed) and is sent again. */
+  private inFlight = new Set<string>();
+  /** Wakes lanes that are waiting before a retry (e.g. the connection is back). */
+  private retryNow = new Set<() => void>();
+  private outboxChain: Promise<unknown> = Promise.resolve();
+  private deviceChain: Promise<unknown> = Promise.resolve();
+  /** Envelopes handled (or being handled) here, so one the server delivers twice is not decrypted twice. */
+  private handled?: Promise<Set<string>>;
+  private inbox = new Map<string, Promise<void>>();
+  private acks: string[] = [];
+  private ackTimer?: ReturnType<typeof setTimeout>;
+  private healedAt = new Map<string, number>();
+  private connectStartedAt = 0;
+  private probing = false;
+  private lookups = new Set<AbortController>();
   /** Last time we asked the server whether this account has other devices (for own-device sync). */
   private selfDevicesCheckedAt = 0;
   state: ConnectionState = 'offline';
@@ -141,10 +163,15 @@ export class ConnectClient extends Emitter<Events> {
   constructor(
     private baseUrl: string,
     private kv: KV,
-    private opts: { socketUrl?: string; transports?: string[] } = {},
+    private opts: {
+      socketUrl?: string;
+      transports?: string[];
+      /** Runs a job under a named lock shared by all tabs using the same storage. */
+      exclusive?: <T>(name: string, job: () => Promise<T>) => Promise<T>;
+    } = {},
   ) {
     super();
-    this.signal = new SignalClient(kv);
+    this.signal = new SignalClient(kv, opts.exclusive);
     this.signal.store.onIdentityChange = ({ address }) => this.emit('identityChanged', { userId: address.split('.')[0]! });
   }
 
@@ -155,7 +182,7 @@ export class ConnectClient extends Emitter<Events> {
 
   // ---------------- HTTP ----------------
 
-  async api<T>(path: string, init: { method?: string; body?: unknown; auth?: boolean } = {}): Promise<T> {
+  async api<T>(path: string, init: { method?: string; body?: unknown; auth?: boolean; signal?: AbortSignal } = {}): Promise<T> {
     const doFetch = () =>
       fetch(`${this.baseUrl}/api/v1${path}`, {
         method: init.method ?? (init.body ? 'POST' : 'GET'),
@@ -164,16 +191,23 @@ export class ConnectClient extends Emitter<Events> {
           ...(init.auth !== false && this.session ? { Authorization: `Bearer ${this.session.accessToken}` } : {}),
         },
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+        // A request on a connection that silently died would otherwise hang for good.
+        signal: init.signal ?? AbortSignal.timeout?.(60_000),
       });
-    let res: Response;
-    try {
-      res = await doFetch();
-    } catch {
+    const unreachable = () => {
       throw new ApiRequestError(0, 'network', 'Cannot reach CONNECT. Check your internet connection.');
-    }
-    if (res.status === 401 && init.auth !== false && this.session && (await this.refresh())) res = await doFetch();
+    };
+    let res = await doFetch().catch(unreachable);
+    if (res.status === 401 && init.auth !== false && this.session && (await this.refresh())) res = await doFetch().catch(unreachable);
     if (res.status === 204) return undefined as T;
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    // The connection may also drop halfway through the answer.
+    const raw = await res.text().catch(unreachable);
+    let body: Record<string, unknown> = {};
+    try {
+      if (raw) body = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      /* not JSON, e.g. an error page while the server restarts */
+    }
     if (!res.ok) {
       throw new ApiRequestError(res.status, String(body.error ?? 'error'), String(body.message ?? `Request failed (${res.status})`), body);
     }
@@ -210,25 +244,30 @@ export class ConnectClient extends Emitter<Events> {
 
   private refresh(): Promise<boolean> {
     if (!this.session) return Promise.resolve(false);
-    this.refreshing ??= (async () => {
+    const job = async () => {
+      // Another tab may have renewed it already. A refresh token works once: using it again would look like theft and sign us out.
+      const stored = await this.kv.get<Session>('session');
+      if (stored && this.session && stored.deviceId === this.session.deviceId && stored.refreshToken !== this.session.refreshToken) {
+        this.session = stored;
+        if (stored.accessExpiresAt > Date.now() + 10_000) return true;
+      }
+      if (!this.session) return false;
       try {
-        const tokens = await this.api<AuthTokens>('/auth/refresh', { body: { refreshToken: this.session!.refreshToken }, auth: false });
-        await this.saveSession({ ...this.session!, ...tokens });
+        const tokens = await this.api<AuthTokens>('/auth/refresh', { body: { refreshToken: this.session.refreshToken }, auth: false });
+        await this.saveSession({ ...this.session, ...tokens });
         return true;
       } catch (e) {
         if (e instanceof ApiRequestError && e.status === 401) await this.localSignOut('Your session has expired. Please sign in again.');
         return false;
-      } finally {
-        this.refreshing = undefined;
       }
-    })();
+    };
+    this.refreshing ??= (this.opts.exclusive ? this.opts.exclusive('refresh', job) : job()).finally(() => (this.refreshing = undefined));
     return this.refreshing;
   }
 
   private async saveSession(s: Session) {
     this.session = s;
     await this.kv.set('session', s);
-    if (this.socket) this.socket.auth = { token: s.accessToken };
   }
 
   // ---------------- Auth ----------------
@@ -299,18 +338,44 @@ export class ConnectClient extends Emitter<Events> {
 
   // ---------------- Realtime ----------------
 
+  /** Another real-time channel (a Socket.IO namespace such as '/pen'), signed in the same way as the main one. */
+  openNamespace(nsp: string): Socket {
+    const socket = io(`${this.opts.socketUrl ?? this.baseUrl}${nsp}`, {
+      auth: (cb) => cb({ token: this.session?.accessToken }),
+      transports: this.opts.transports ?? ['websocket'],
+      // Its own connection, so that replacing a dead main connection never has to wait for this one.
+      forceNew: true,
+      reconnectionDelayMax: 10_000,
+    });
+    socket.on('connect_error', async (err) => {
+      if (err.message !== 'unauthorized') return;
+      if (await this.refresh()) socket.connect();
+      else socket.disconnect();
+    });
+    return socket;
+  }
+
   connect() {
     if (!this.session || this.socket) return;
     this.setState('connecting');
+    this.connectStartedAt = Date.now();
     const socket = io(this.opts.socketUrl ?? this.baseUrl, {
-      // A function, so every (re)connection attempt uses the current access token.
-      auth: (cb) => cb({ token: this.session?.accessToken }),
+      // A function, so every (re)connection attempt uses the current access token, renewed first if it has
+      // run out (instead of being turned away and connecting a second time).
+      auth: (cb) =>
+        void (async () => {
+          if (this.session && this.session.accessExpiresAt < Date.now() + 10_000) await this.refresh();
+          cb({ token: this.session?.accessToken });
+        })(),
       transports: this.opts.transports ?? ['websocket'],
-      reconnectionDelayMax: 15_000,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 5_000,
     });
     this.socket = socket;
     socket.on('connect', () => {
       this.setState('online');
+      this.flushAcks();
+      for (const go of [...this.retryNow]) go();
       if (this.activityNow) socket.emit(SOCKET_EVENTS.activity, { game: this.activityNow });
       void this.flushOutbox();
       void this.replenishPreKeys();
@@ -322,10 +387,13 @@ export class ConnectClient extends Emitter<Events> {
         // Access token expired: refresh, then let socket.io retry with the new token.
         // Socket.IO does not retry after a middleware rejection, so reconnect explicitly.
         if (await this.refresh()) socket.connect();
+        // Signed out: stop. Could not reach the server to renew: try again shortly.
+        else if (this.session) setTimeout(() => this.socket === socket && !socket.connected && socket.connect(), 3000);
         else socket.disconnect();
       } else this.setState('offline');
     });
-    socket.on(SOCKET_EVENTS.envelope, (env: IncomingEnvelope) => void this.handleEnvelope(env));
+    socket.on(SOCKET_EVENTS.seen, (s: { messageIds: string[] }) => this.emit('seen', s));
+    socket.on(SOCKET_EVENTS.envelope, (env: IncomingEnvelope) => this.receive(env));
     socket.on(SOCKET_EVENTS.receipt, (r) => this.emit('receipt', r));
     socket.on(SOCKET_EVENTS.typing, (t) => this.emit('typing', t));
     socket.on(SOCKET_EVENTS.presence, (p) => this.emit('presence', p));
@@ -338,9 +406,49 @@ export class ConnectClient extends Emitter<Events> {
     socket.on(SOCKET_EVENTS.revoked, ({ reason }: { reason: string }) => void this.localSignOut(reason));
   }
 
-  /** Reconnects at once (skipping socket.io's back-off), e.g. when the app comes back to the foreground. */
+  /**
+   * Makes sure the connection is live right now, e.g. when the app comes back to the foreground. A phone
+   * that slept often holds a connection that looks open but is dead, so an open one is tested too.
+   */
   wake() {
-    if (this.socket && !this.socket.connected) this.socket.connect();
+    const socket = this.socket;
+    if (!socket) return;
+    if (!socket.connected) {
+      // An attempt that only just started is left alone; one that is waiting or stuck is replaced.
+      if (Date.now() - this.connectStartedAt > 4000) this.reconnect();
+      return;
+    }
+    if (this.probing) return;
+    this.probing = true;
+    this.emitWithAck(SOCKET_EVENTS.presenceSubscribe, { userIds: [] }, 3000)
+      .catch(() => this.socket === socket && this.reconnect())
+      .finally(() => (this.probing = false));
+  }
+
+  /**
+   * Key lookups happen in the middle of sending. If the connection died, a lookup on it would hang long after
+   * the new connection is up, so replacing the connection also abandons them (the send is then retried).
+   */
+  private async fetchKeys(path: string) {
+    const abort = new AbortController();
+    this.lookups.add(abort);
+    const t = setTimeout(() => abort.abort(), 10_000);
+    try {
+      return await this.api<PreKeyBundle[]>(path, { signal: abort.signal });
+    } finally {
+      clearTimeout(t);
+      this.lookups.delete(abort);
+    }
+  }
+
+  /** Drops the connection and opens a new one immediately. (`connect()` alone does nothing while socket.io waits to retry.) */
+  private reconnect() {
+    const socket = this.socket;
+    if (!socket) return;
+    this.connectStartedAt = Date.now();
+    for (const l of this.lookups) l.abort();
+    socket.disconnect();
+    socket.connect();
   }
 
   disconnect() {
@@ -358,8 +466,13 @@ export class ConnectClient extends Emitter<Events> {
 
   private emitWithAck<T>(event: string, payload: unknown, timeoutMs = 15_000): Promise<T> {
     const socket = this.socket;
-    if (!socket?.connected) return Promise.reject(new Error('offline'));
-    return socket.timeout(timeoutMs).emitWithAck(event, payload) as Promise<T>;
+    if (!socket?.connected) return Promise.reject(new Unreachable('offline'));
+    return socket
+      .timeout(timeoutMs)
+      .emitWithAck(event, payload)
+      .catch(() => {
+        throw new Unreachable('No answer from CONNECT');
+      }) as Promise<T>;
   }
 
   sendTyping(toUserId: string, typing: boolean, groupId?: string) {
@@ -368,9 +481,7 @@ export class ConnectClient extends Emitter<Events> {
 
   /** Withdraws a scheduled message from the server before it is released. */
   async cancelScheduled(messageId: string) {
-    const outbox = await this.outbox();
-    if (outbox.some((i) => i.messageId === messageId)) {
-      await this.kv.set('outbox', outbox.filter((i) => i.messageId !== messageId));
+    if (await this.changeOutbox((list) => ({ list: list.filter((i) => i.messageId !== messageId), result: list.some((i) => i.messageId === messageId) }))) {
       return { cancelled: true, reachedServer: false };
     }
     const r = await this.emitWithAck<{ ok: boolean; cancelled: number }>(SOCKET_EVENTS.cancel, { messageId });
@@ -399,8 +510,11 @@ export class ConnectClient extends Emitter<Events> {
   }
 
   async sendReceipt(toUserId: string, messageIds: string[], status: 'read' | 'delivered' = 'read') {
-    if (!messageIds.length) return;
-    await this.emitWithAck(SOCKET_EVENTS.receipt, { toUserId, messageIds, status }).catch(() => undefined);
+    if (!messageIds.length) return true;
+    return this.emitWithAck(SOCKET_EVENTS.receipt, { toUserId, messageIds, status }).then(
+      () => true,
+      () => false,
+    );
   }
 
   async subscribePresence(userIds: string[]) {
@@ -417,9 +531,35 @@ export class ConnectClient extends Emitter<Events> {
 
   // ---------------- Receive ----------------
 
+  private receive(env: IncomingEnvelope) {
+    // In order per sending device; different senders never wait for each other.
+    const prev = this.inbox.get(env.senderDeviceId) ?? Promise.resolve();
+    const next = prev.then(() => this.handleEnvelope(env)).catch((e) => console.error('Envelope failed', e));
+    this.inbox.set(env.senderDeviceId, next);
+    void next.then(() => this.inbox.get(env.senderDeviceId) === next && this.inbox.delete(env.senderDeviceId));
+  }
+
+  /** Confirms envelopes in small batches; what could not be confirmed is confirmed after reconnecting. */
+  private ack(id: string) {
+    this.acks.push(id);
+    this.ackTimer ??= setTimeout(() => this.flushAcks(), 25);
+  }
+  private flushAcks() {
+    clearTimeout(this.ackTimer);
+    this.ackTimer = undefined;
+    if (!this.socket?.connected) return;
+    while (this.acks.length) {
+      const ids = this.acks.splice(0, 500);
+      this.emitWithAck<{ ok: boolean }>(SOCKET_EVENTS.ack, { ids }).catch(() => void this.acks.push(...ids));
+    }
+  }
+
   private async handleEnvelope(env: IncomingEnvelope) {
     const me = this.session;
     if (!me) return;
+    const handled = await (this.handled ??= this.kv.get<string[]>('handledEnvelopes').then((l) => new Set(l ?? [])));
+    // Delivered again because our confirmation was lost: it is already saved, only confirm it.
+    if (handled.has(env.id)) return this.ack(env.id);
     try {
       const plaintext = await this.signal.decrypt({ userId: env.senderUserId, deviceId: env.senderDeviceId }, env.type, env.body);
       const parsed = ContentSchema.safeParse(JSON.parse(plaintext));
@@ -428,7 +568,8 @@ export class ConnectClient extends Emitter<Events> {
       const fromMe = env.senderUserId === me.userId;
       const groupId = 'groupId' in content && typeof content.groupId === 'string' ? content.groupId : undefined;
       const peer = groupId ?? ((fromMe && 'conversationWith' in content ? content.conversationWith : undefined) || env.senderUserId);
-      this.emit('content', {
+      // Saved before it is confirmed: the server's copy is deleted on confirmation.
+      await this.emitAsync('content', {
         peerUserId: peer,
         groupId,
         fromUserId: env.senderUserId,
@@ -441,9 +582,32 @@ export class ConnectClient extends Emitter<Events> {
       });
     } catch (e) {
       // Undecryptable envelopes are still acknowledged, otherwise they would be redelivered forever.
+      void this.heal(env.senderUserId, env.senderDeviceId);
       this.emit('decryptError', { fromUserId: env.senderUserId, fromDeviceId: env.senderDeviceId, error: (e as Error).message });
     }
-    await this.emitWithAck(SOCKET_EVENTS.ack, { ids: [env.id] }).catch(() => undefined);
+    handled.add(env.id);
+    for (const old of handled) {
+      if (handled.size <= 1000) break;
+      handled.delete(old);
+    }
+    await this.kv.set('handledEnvelopes', [...handled]);
+    this.ack(env.id);
+  }
+
+  /** A device's messages no longer decrypt: start a fresh session with it, which it adopts with our next message. */
+  private async heal(userId: string, deviceId: string) {
+    if (Date.now() - (this.healedAt.get(deviceId) ?? 0) < 10 * 60_000) return;
+    this.healedAt.set(deviceId, Date.now());
+    try {
+      for (const b of await this.fetchKeys(`/keys/${userId}?deviceIds=${deviceId}`)) await this.signal.processBundle(b);
+    } catch {
+      /* tried again on the next failure */
+    }
+  }
+
+  /** Tells our own other devices (and the server, which clears their notifications) that these were read here. */
+  async sendSeen(messageIds: string[]) {
+    for (let i = 0; i < messageIds.length; i += 500) await this.emitWithAck(SOCKET_EVENTS.seen, { messageIds: messageIds.slice(i, i + 500) });
   }
 
   // ---------------- Send ----------------
@@ -485,9 +649,7 @@ export class ConnectClient extends Emitter<Events> {
   }
 
   private async enqueue(item: OutboxItem) {
-    const outbox = await this.outbox();
-    outbox.push(item);
-    await this.kv.set('outbox', outbox);
+    await this.changeOutbox((list) => ({ list: [...list, item] }));
     this.emit('outbox', item);
     void this.flushOutbox();
   }
@@ -496,53 +658,91 @@ export class ConnectClient extends Emitter<Events> {
     return (await this.kv.get<OutboxItem[]>('outbox')) ?? [];
   }
 
-  async retry(messageId: string) {
-    const outbox = await this.outbox();
-    const item = outbox.find((i) => i.messageId === messageId);
-    if (item) {
-      item.status = 'pending';
-      item.attempts = 0;
-      await this.kv.set('outbox', outbox);
-      void this.flushOutbox();
-    }
+  /** Every change to the outbox goes through here, one at a time, so two messages can never overwrite each other. */
+  private changeOutbox<R = undefined>(fn: (list: OutboxItem[]) => { list: OutboxItem[]; result?: R }): Promise<R | undefined> {
+    const job = async () => {
+      const { list, result } = fn(await this.outbox());
+      await this.kv.set('outbox', list);
+      return result;
+    };
+    const run = () => (this.opts.exclusive ? this.opts.exclusive('outbox', job) : job());
+    const next = this.outboxChain.then(run, run);
+    this.outboxChain = next.catch(() => undefined);
+    return next;
   }
 
+  async retry(messageId: string) {
+    await this.update(messageId, { status: 'pending', attempts: 0, lastError: undefined });
+    void this.flushOutbox();
+  }
+
+  /** Sends everything waiting. Chats go side by side, so one slow or failing message holds up only its own chat. */
   async flushOutbox() {
-    if (this.flushing || !this.socket?.connected) return;
-    this.flushing = true;
+    if (!this.socket?.connected) return;
+    const waiting = (await this.outbox()).filter((i) => i.status !== 'failed' && !this.inFlight.has(i.messageId));
+    for (const lane of new Set(waiting.map((i) => i.toUserId))) if (!this.lanes.has(lane)) void this.runLane(lane);
+  }
+
+  private async runLane(lane: string) {
+    this.lanes.add(lane);
     try {
+      let waits = 0;
       for (;;) {
-        const outbox = await this.outbox();
         // Emergency messages always go first.
-        const next = outbox.filter((i) => i.status === 'pending').sort((a, b) => (a.priority === b.priority ? a.createdAt - b.createdAt : a.priority === 'emergency' ? -1 : 1))[0];
+        const next = (await this.outbox())
+          .filter((i) => i.toUserId === lane && (i.status === 'pending' || i.status === 'sending'))
+          .sort((a, b) => (a.priority === b.priority ? a.createdAt - b.createdAt : a.priority === 'emergency' ? -1 : 1))[0];
         if (!next || !this.socket?.connected) break;
-        await this.update(next.messageId, { status: 'sending', attempts: next.attempts + 1 });
+        this.inFlight.add(next.messageId);
         try {
+          await this.update(next.messageId, { status: 'sending' });
           await this.deliver(next);
           await this.update(next.messageId, { status: 'sent' }, true);
+          waits = 0;
         } catch (e) {
           const msg = (e as Error).message;
-          const permanent = e instanceof SendRejected;
-          const failed = permanent || next.attempts + 1 >= MAX_SEND_ATTEMPTS;
-          await this.update(next.messageId, { status: failed ? 'failed' : 'pending', lastError: msg });
-          if (!failed) {
-            if (msg === 'offline') break;
-            await new Promise((r) => setTimeout(r, Math.min(30_000, 500 * 2 ** next.attempts)));
-          }
+          const transient = isTransient(e);
+          const attempts = next.attempts + (transient ? 0 : 1);
+          const failed = e instanceof SendRejected || attempts >= MAX_SEND_ATTEMPTS;
+          // Expired call signalling is of no use to anyone: it is dropped rather than kept as "failed".
+          await this.update(next.messageId, { status: failed ? 'failed' : 'pending', attempts, lastError: msg }, failed && !!next.ttlSec);
+          if (failed) continue;
+          // No answer on an "open" connection: it is probably dead, so replace it instead of waiting.
+          if (e instanceof Unreachable && this.socket?.connected) this.wake();
+          if (!this.socket?.connected) break; // carries on when the connection is back
+          await this.pause(Math.min(10_000, 400 * 2 ** waits++));
+        } finally {
+          this.inFlight.delete(next.messageId);
         }
       }
     } finally {
-      this.flushing = false;
+      this.lanes.delete(lane);
     }
+    // Something queued (or reconnected) in the moment this lane was finishing.
+    if (this.socket?.connected && (await this.outbox()).some((i) => i.toUserId === lane && i.status !== 'failed' && !this.inFlight.has(i.messageId)) && !this.lanes.has(lane)) void this.runLane(lane);
+  }
+
+  /** Waits before a retry, or less if the connection comes back first. */
+  private pause(ms: number) {
+    return new Promise<void>((resolve) => {
+      const go = () => {
+        clearTimeout(t);
+        this.retryNow.delete(go);
+        resolve();
+      };
+      const t = setTimeout(go, ms);
+      this.retryNow.add(go);
+    });
   }
 
   private async update(messageId: string, patch: Partial<OutboxItem>, remove = false) {
-    const outbox = await this.outbox();
-    const item = outbox.find((i) => i.messageId === messageId);
-    if (!item) return;
-    Object.assign(item, patch);
-    await this.kv.set('outbox', remove ? outbox.filter((i) => i.messageId !== messageId) : outbox);
-    this.emit('outbox', { ...item });
+    const item = await this.changeOutbox<OutboxItem>((list) => {
+      const found = list.find((i) => i.messageId === messageId);
+      if (!found) return { list };
+      const next = { ...found, ...patch };
+      return { list: remove ? list.filter((i) => i !== found) : list.map((i) => (i === found ? next : i)), result: next };
+    });
+    if (item) this.emit('outbox', item);
   }
 
   /**
@@ -572,9 +772,9 @@ export class ConnectClient extends Emitter<Events> {
             this.selfDevicesCheckedAt = Date.now();
             const others = (await this.devices()).filter((d) => !d.current).map((d) => d.id);
             if (others.length) {
-              const bundles = await this.api<PreKeyBundle[]>(`/keys/${me.userId}?deviceIds=${others.join(',')}`);
+              const bundles = await this.fetchKeys(`/keys/${me.userId}?deviceIds=${others.join(',')}`);
               for (const b of bundles) await this.signal.processBundle(b);
-              await this.kv.set(`devices:${me.userId}`, bundles.map((b) => b.deviceId));
+              await this.changeDevices(me.userId, () => bundles.map((b) => b.deviceId));
               continue;
             }
           }
@@ -588,7 +788,15 @@ export class ConnectClient extends Emitter<Events> {
         if (item.groupId) return { ok: true, serverTimestamp: Date.now() }; // a group where nobody else has a device
         throw new SendRejected('This user has no active devices.');
       }
-      const envelopes = await this.signal.encrypt(targets, plaintext);
+      let envelopes;
+      try {
+        envelopes = await this.signal.encrypt(targets, plaintext);
+      } catch (e) {
+        // A missing or damaged session with one of the devices: set the sessions up again and retry.
+        if (attempt >= 2) throw e;
+        for (const u of users) await this.establish(u);
+        continue;
+      }
       const result = await this.emitWithAck<SendResult>(SOCKET_EVENTS.send, {
         messageId: item.messageId,
         ...(item.groupId ? { groupId: item.groupId } : { recipientUserId: item.toUserId }),
@@ -596,24 +804,23 @@ export class ConnectClient extends Emitter<Events> {
         priority: item.priority,
         deliverAt: item.deliverAt,
         ttlSec: item.ttlSec,
-      });
+      }, SEND_TIMEOUT_MS);
       if (result.ok) return result;
       if (result.error !== 'mismatched_devices') {
         const message = 'message' in result && result.message ? result.message : result.error;
-        if (result.error === 'rate_limited' || result.error === 'server_error') throw new Error(message);
+        if (result.error === 'rate_limited' || result.error === 'server_error') throw new Unreachable(message);
         throw new SendRejected(message);
       }
       const r = result as Extract<SendResult, { error: 'mismatched_devices' }>;
       const extra = new Set(r.extraDevices);
       for (const t of targets) if (extra.has(t.deviceId)) await this.signal.forget(t);
       for (const u of users) {
-        const kept = (await this.knownDevices(u)).filter((d) => !extra.has(d));
-        await this.kv.set(`devices:${u}`, kept);
+        await this.changeDevices(u, (known) => known.filter((d) => !extra.has(d)));
       }
       for (const [u, ids] of Object.entries(r.missingByUser ?? {})) {
-        const bundles = await this.api<PreKeyBundle[]>(`/keys/${u}?deviceIds=${ids.join(',')}`);
+        const bundles = await this.fetchKeys(`/keys/${u}?deviceIds=${ids.join(',')}`);
         for (const b of bundles) await this.signal.processBundle(b);
-        await this.kv.set(`devices:${u}`, [...new Set([...(await this.knownDevices(u)), ...bundles.map((b) => b.deviceId)])]);
+        await this.changeDevices(u, (known) => [...new Set([...known, ...bundles.map((b) => b.deviceId)])]);
         if (!users.includes(u)) users.push(u);
       }
     }
@@ -621,12 +828,17 @@ export class ConnectClient extends Emitter<Events> {
   }
 
   private async establish(userId: string) {
-    const bundles = await this.api<PreKeyBundle[]>(`/keys/${userId}`);
+    const bundles = await this.fetchKeys(`/keys/${userId}`);
     for (const b of bundles) await this.signal.processBundle(b);
-    await this.kv.set(
-      `devices:${userId}`,
-      bundles.map((b) => b.deviceId),
-    );
+    await this.changeDevices(userId, () => bundles.map((b) => b.deviceId));
+  }
+
+  /** Changes a person's known devices, one change at a time (several chats may be sending at once). */
+  private changeDevices(userId: string, fn: (known: string[]) => string[]) {
+    const run = async () => this.kv.set(`devices:${userId}`, fn(await this.knownDevices(userId)));
+    const next = this.deviceChain.then(run, run);
+    this.deviceChain = next.catch(() => undefined);
+    return next;
   }
 
   private async knownDevices(userId: string) {
@@ -664,4 +876,7 @@ export class ConnectClient extends Emitter<Events> {
   }
 }
 
+/** Refused for good: retrying would not help. */
 class SendRejected extends Error {}
+/** The server could not be reached, did not answer or was busy: keeps being retried. */
+class Unreachable extends Error {}

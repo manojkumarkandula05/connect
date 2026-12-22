@@ -16,14 +16,66 @@ self.addEventListener('message', (e) => {
 self.addEventListener('install', () => void self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
-// Push messages carry no sender or content: just "something arrived".
+type Data = { count?: number; ids?: string[]; page?: boolean; at?: number };
+const TAGS = ['connect', 'connect-sos'];
+/** Read a moment ago, in case "read" overtakes the message's own push. */
+const alreadyRead = new Set<string>();
+// One change to the notifications at a time, so counts stay right when several pushes arrive together.
+let chain: Promise<unknown> = Promise.resolve();
+const inTurn = <T>(job: () => Promise<T>) => {
+  const next = chain.then(job, job);
+  chain = next.catch(() => undefined);
+  return next;
+};
+
+/** Messages were read on this or another device: their notification goes, or shows only what is still unread. */
+async function clearRead(ids: string[], all = false) {
+  for (const id of ids) alreadyRead.add(id);
+  for (const id of alreadyRead) {
+    if (alreadyRead.size <= 500) break;
+    alreadyRead.delete(id);
+  }
+  for (const tag of TAGS) {
+    for (const n of await self.registration.getNotifications({ tag })) {
+      const d = (n.data ?? {}) as Data;
+      const known = d.ids ?? [];
+      const left = known.filter((id) => !ids.includes(id));
+      if (all || !left.length) n.close();
+      else if (left.length < known.length) {
+        await self.registration.showNotification(tag === 'connect-sos' ? 'Emergency message' : 'CONNECT', {
+          body: tag === 'connect-sos' ? 'Someone sent you an SOS. Open CONNECT.' : left.length > 1 ? `You have ${left.length} new messages.` : 'You have a new message.',
+          tag,
+          renotify: false,
+          silent: true,
+          data: { count: left.length, ids: left },
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-64x64.png',
+          requireInteraction: tag === 'connect-sos',
+        } as NotificationOptions);
+      }
+    }
+  }
+}
+self.addEventListener('message', (e) => {
+  const m = e.data as { type?: string; ids?: string[]; all?: boolean } | null;
+  if (m?.type === 'read') e.waitUntil(inTurn(() => clearRead(m.ids ?? [], m.all)));
+});
+
+// Push messages carry no sender or content: just "something arrived" and the message's random id,
+// or "read" with the ids of messages that were read on another device.
 self.addEventListener('push', (e) => {
   let type = 'message';
+  let id: string | undefined;
+  let ids: string[] = [];
   try {
-    type = (e.data?.json() as { type?: string })?.type ?? 'message';
+    const p = e.data?.json() as { type?: string; id?: string; ids?: string[] } | undefined;
+    type = p?.type ?? 'message';
+    id = p?.id;
+    ids = p?.ids ?? [];
   } catch {
     /* empty payload */
   }
+  if (type === 'read') return e.waitUntil(inTurn(() => clearRead(ids)));
   e.waitUntil(
     (async () => {
       const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -44,21 +96,24 @@ self.addEventListener('push', (e) => {
         return !!d?.page && Date.now() - (d.at ?? 0) < 5000;
       };
       if (clients.length) await new Promise((r) => setTimeout(r, 1500));
-      if (await pageAnnounced()) return;
-      const previous = (await self.registration.getNotifications({ tag }))[0];
-      const count = ((previous?.data as { count?: number } | undefined)?.count ?? 0) + 1;
+      await inTurn(async () => {
+      if ((id && alreadyRead.has(id)) || (await pageAnnounced())) return;
+      const previous = (await self.registration.getNotifications({ tag }))[0]?.data as Data | undefined;
+      const all = [...new Set([...(previous?.ids ?? []), ...(id ? [id] : [])])];
+      const count = Math.max(all.length, id ? 0 : (previous?.count ?? 0) + 1);
       await self.registration.showNotification(type === 'emergency' ? 'Emergency message' : 'CONNECT', {
         body: type === 'emergency' ? 'Someone sent you an SOS. Open CONNECT.' : count > 1 ? `You have ${count} new messages.` : 'You have a new message.',
         tag,
         renotify: true,
         silent: false,
         vibrate: type === 'emergency' ? [400, 150, 400, 150, 400] : [180, 90, 180],
-        data: { count },
+        data: { count, ids: all },
         timestamp: Date.now(),
         icon: '/pwa-192x192.png',
         badge: '/pwa-64x64.png',
         requireInteraction: type === 'emergency',
       } as NotificationOptions);
+      });
     })(),
   );
 });

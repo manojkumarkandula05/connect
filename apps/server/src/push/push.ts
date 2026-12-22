@@ -80,18 +80,22 @@ export class PushService {
    * connected elsewhere (a laptop being open must not silence the phone); the app's service
    * worker hides it while CONNECT is on screen. The payload says only "new message"
    * (or "emergency"): never the sender or content. Every message gets its own push (so its own sound);
-   * a flood guard caps it at 40 a minute per device.
+   * a flood guard caps it at 40 a minute per device. The message's random id goes along so that the
+   * notification can be cleared when that message is read (see `clear`).
    */
-  async wake(deviceIds: string[], emergency = false, type?: 'test') {
+  async wake(deviceIds: string[], emergency = false, type?: 'test', messageId?: string) {
     if (!this.sender || !deviceIds.length) return;
     try {
       const { rows } = await this.db.query<PushSubscriptionRow & { device_id: string; user_id: string }>(
         'SELECT p.device_id, p.endpoint, p.p256dh, p.auth, d.user_id FROM push_subscriptions p JOIN devices d ON d.id = p.device_id WHERE p.device_id = ANY($1::uuid[]) AND d.revoked_at IS NULL',
         [deviceIds],
       );
+      if (messageId && rows.length) {
+        await this.db.query('INSERT INTO push_notified (device_id, message_id) SELECT unnest($1::uuid[]), $2 ON CONFLICT DO NOTHING', [rows.map((r) => r.device_id), messageId]);
+      }
       for (const r of rows) {
         if (!emergency && !type && (await this.kv.incr(`push:${r.device_id}`, 60)).count > 40) continue;
-        const result = await this.sender.send(r, JSON.stringify({ type: type ?? (emergency ? 'emergency' : 'message') })).catch((e: Error) => {
+        const result = await this.sender.send(r, JSON.stringify({ type: type ?? (emergency ? 'emergency' : 'message'), ...(messageId ? { id: messageId } : {}) })).catch((e: Error) => {
           this.log.warn(`Push failed: ${e.message}`);
           return 'error' as const;
         });
@@ -102,6 +106,35 @@ export class PushService {
     } catch (e) {
       if (e instanceof ApiError) throw e;
       this.log.error(`Push wake failed: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * The user read these messages on one device: takes their notifications off the user's other devices, even
+   * where CONNECT is closed. Only devices that were actually notified are contacted. Apple is skipped: it
+   * cancels a site's notifications if a push arrives that shows nothing, so iPhones clear when CONNECT opens.
+   */
+  async clear(userId: string, readOnDevice: string, messageIds: string[]) {
+    try {
+      const { rows } = await this.db.query<{ device_id: string; message_id: string }>(
+        'DELETE FROM push_notified n USING devices d WHERE d.id = n.device_id AND d.user_id = $1 AND n.message_id = ANY($2::uuid[]) RETURNING n.device_id, n.message_id',
+        [userId, messageIds],
+      );
+      const byDevice = new Map<string, string[]>();
+      for (const r of rows) if (r.device_id !== readOnDevice) byDevice.set(r.device_id, [...(byDevice.get(r.device_id) ?? []), r.message_id]);
+      if (!this.sender || !byDevice.size) return;
+      const { rows: subs } = await this.db.query<PushSubscriptionRow & { device_id: string }>('SELECT device_id, endpoint, p256dh, auth FROM push_subscriptions WHERE device_id = ANY($1::uuid[])', [[...byDevice.keys()]]);
+      await Promise.all(
+        subs
+          .filter((s) => !/\.push\.apple\.com$/.test(new URL(s.endpoint).hostname))
+          // A push holds about 4 KB, so at most 60 ids go along (the flood guard allows 40 notifications a minute).
+          .map((s) => {
+            const ids = byDevice.get(s.device_id)!;
+            return this.sender!.send(s, JSON.stringify({ type: 'read', ids: ids.slice(-60) }));
+          }),
+      );
+    } catch (e) {
+      this.log.warn(`Clearing notifications failed: ${(e as Error).message}`);
     }
   }
 }

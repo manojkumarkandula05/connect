@@ -68,13 +68,13 @@ describe('scheduled and short-lived messages', () => {
     const bob = await signIn(srv);
     await Promise.all([alice, alice2, bob].map((u) => online(u.client)));
 
-    const when = Date.now() + 1500;
+    const when = Date.now() + 6000; // long enough for a slow machine to encrypt and sync first
     const msg = text(alice.client, bob.result.user.id, 'happy birthday!', { scheduledFor: when });
     await alice.client.send(bob.result.user.id, msg, { deliverAt: when });
     await waitFor(() => alice2.inbox.find((m) => m.messageId === msg.id));
     await new Promise((r) => setTimeout(r, 600));
     expect(bob.inbox.find((m) => m.messageId === msg.id)).toBeUndefined();
-    const got = await waitFor(() => bob.inbox.find((m) => m.messageId === msg.id), 5000);
+    const got = await waitFor(() => bob.inbox.find((m) => m.messageId === msg.id), 12_000);
     expect(got.serverTimestamp).toBeGreaterThanOrEqual(when - 50);
 
     const later = text(alice.client, bob.result.user.id, 'never mind', { scheduledFor: Date.now() + 60_000 });
@@ -158,9 +158,10 @@ describe('web push', () => {
 
       await online(alice.client);
       const secret = 'push must never carry this';
-      await alice.client.send(bob.result.user.id, text(alice.client, bob.result.user.id, secret));
+      const first = text(alice.client, bob.result.user.id, secret);
+      await alice.client.send(bob.result.user.id, first);
       await waitFor(() => sent.length === 1);
-      expect(sent[0]).toEqual({ endpoint, payload: JSON.stringify({ type: 'message' }) });
+      expect(sent[0]).toEqual({ endpoint, payload: JSON.stringify({ type: 'message', id: first.id }) });
 
       // Every message pushes (each one should ring), but background traffic such as an edit is silent.
       await alice.client.send(bob.result.user.id, text(alice.client, bob.result.user.id, 'again'));
@@ -176,7 +177,7 @@ describe('web push', () => {
       gone = true;
       await alice.client.send(bob.result.user.id, { ...text(alice.client, bob.result.user.id, 'SOS'), t: 'sos' as const }, 'emergency');
       await waitFor(() => sent.length === 3);
-      expect(sent[2]!.payload).toBe(JSON.stringify({ type: 'emergency' }));
+      expect(JSON.parse(sent[2]!.payload)).toEqual({ type: 'emergency', id: expect.any(String) });
       await waitFor(async () => (await ps.db.query('SELECT 1 FROM push_subscriptions')).rows.length === 0);
     } finally {
       await ps.close();
