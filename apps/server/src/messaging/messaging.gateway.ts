@@ -66,6 +66,11 @@ export class MessagingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       if (backlog > 0 && (backlog -= deleted) <= 0) await drain();
       return { ok: true, deleted };
     });
+    // Sent again if they were not confirmed within a few seconds: the first copy may have been lost with a dying connection.
+    this.on(socket, SOCKET_EVENTS.pull, z.object({}), async () => {
+      for (const env of await this.messaging.pending(me.deviceId, BACKLOG_BATCH, 4)) socket.emit(SOCKET_EVENTS.envelope, env);
+      return { ok: true, now: Date.now() };
+    });
     this.on(socket, SOCKET_EVENTS.seen, SeenSchema, async ({ messageIds }) => {
       await this.messaging.seen(me, messageIds);
       return { ok: true };

@@ -116,7 +116,9 @@ export const ContentSchema = z.discriminatedUnion('t', [
   /** Pins/unpins a message for everyone in the conversation. */
   z.object({ t: z.literal('pin'), id: z.string().uuid(), target: z.string().uuid(), pinned: z.boolean(), sentAt: z.number() }),
   /** Withdraws a scheduled message that may already have reached a device. */
-  z.object({ t: z.literal('unschedule'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number() }),
+  // `resend`: a message its receiver could not decrypt; whoever sent it sends it again. (It travels with a
+  // content type that older versions ignore for an unknown target.)
+  z.object({ t: z.literal('unschedule'), id: z.string().uuid(), target: z.string().uuid(), sentAt: z.number(), resend: z.string().uuid().optional() }),
   /**
    * 1:1 WebRTC call signalling. SDP and ICE travel inside Signal ciphertext, so
    * the DTLS fingerprints are authenticated end to end and the server never sees them.

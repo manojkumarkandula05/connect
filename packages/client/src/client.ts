@@ -86,6 +86,8 @@ export interface SendOptions {
   deliverAt?: number;
   /** Drop if undelivered after this many seconds (call signalling). */
   ttlSec?: number;
+  /** Delivery id, when it must differ from the content's own id (sending something again). */
+  messageId?: string;
 }
 
 export interface OutboxItem {
@@ -114,7 +116,7 @@ type Events = {
   device: DeviceEvent;
   connection: ConnectionState;
   outbox: OutboxItem;
-  decryptError: { fromUserId: string; fromDeviceId: string; error: string };
+  decryptError: { fromUserId: string; fromDeviceId: string; error: string; messageId: string; priority: string };
   identityChanged: { userId: string };
   signedOut: { reason: string };
   /** Messages read on another of our own devices. */
@@ -124,6 +126,8 @@ type Events = {
 /** Attempts for errors that are not about the connection. Connection trouble never uses these up: it waits and retries. */
 const MAX_SEND_ATTEMPTS = 8;
 const SEND_TIMEOUT_MS = 10_000;
+/** How often an open app checks its connection and asks for anything it missed. */
+const HEARTBEAT_MS = 8_000;
 const isTransient = (e: unknown) =>
   e instanceof Unreachable || (e instanceof ApiRequestError && (e.status === 0 || e.status === 401 || e.status === 408 || e.status === 429 || e.status >= 500));
 const uuid = () => crypto.randomUUID();
@@ -152,9 +156,14 @@ export class ConnectClient extends Emitter<Events> {
   private inbox = new Map<string, Promise<void>>();
   private acks: string[] = [];
   private ackTimer?: ReturnType<typeof setTimeout>;
-  private healedAt = new Map<string, number>();
+  private healing = new Map<string, { at: number; done: Promise<void> }>();
   private connectStartedAt = 0;
   private probing = false;
+  private heartbeat?: ReturnType<typeof setInterval>;
+  /** Envelopes received and not finished yet: a second copy of one is ignored. */
+  private receiving = new Set<string>();
+  /** How far this device's clock is off the server's. */
+  private clockOffset = 0;
   private lookups = new Set<AbortController>();
   /** Last time we asked the server whether this account has other devices (for own-device sync). */
   private selfDevicesCheckedAt = 0;
@@ -383,10 +392,15 @@ export class ConnectClient extends Emitter<Events> {
       transports: this.opts.transports ?? ['websocket'],
       reconnectionDelay: 500,
       reconnectionDelayMax: 5_000,
+      timeout: 10_000,
     });
     this.socket = socket;
+    clearInterval(this.heartbeat);
+    this.heartbeat = setInterval(() => socket.connected && this.wake(), HEARTBEAT_MS);
+    (this.heartbeat as { unref?: () => void }).unref?.();
     socket.on('connect', () => {
       this.setState('online');
+      this.wake();
       this.flushAcks();
       for (const go of [...this.retryNow]) go();
       if (this.activityNow) socket.emit(SOCKET_EVENTS.activity, { game: this.activityNow });
@@ -433,7 +447,13 @@ export class ConnectClient extends Emitter<Events> {
     }
     if (this.probing) return;
     this.probing = true;
-    this.emitWithAck(SOCKET_EVENTS.presenceSubscribe, { userIds: [] }, 3000)
+    const asked = Date.now();
+    // Asks for anything that got lost, too. No answer means the connection is dead.
+    this.emitWithAck<{ now?: number }>(SOCKET_EVENTS.pull, {}, 5000)
+      .then((r) => {
+        const took = Date.now() - asked;
+        if (r.now && took < 2000) this.clockOffset = Math.round(r.now - asked - took / 2);
+      })
       .catch(() => this.socket === socket && this.reconnect())
       .finally(() => (this.probing = false));
   }
@@ -464,7 +484,13 @@ export class ConnectClient extends Emitter<Events> {
     socket.connect();
   }
 
+  /** The time by the server's clock: devices whose clocks differ would otherwise put messages in a different order. */
+  now() {
+    return Date.now() + (Math.abs(this.clockOffset) > 500 ? this.clockOffset : 0);
+  }
+
   disconnect() {
+    clearInterval(this.heartbeat);
     this.socket?.removeAllListeners();
     this.socket?.disconnect();
     this.socket = undefined;
@@ -545,9 +571,11 @@ export class ConnectClient extends Emitter<Events> {
   // ---------------- Receive ----------------
 
   private receive(env: IncomingEnvelope) {
+    if (this.receiving.has(env.id)) return;
+    this.receiving.add(env.id);
     // In order per sending device; different senders never wait for each other.
     const prev = this.inbox.get(env.senderDeviceId) ?? Promise.resolve();
-    const next = prev.then(() => this.handleEnvelope(env)).catch((e) => console.error('Envelope failed', e));
+    const next = prev.then(() => this.handleEnvelope(env)).catch((e) => console.error('Envelope failed', e)).finally(() => this.receiving.delete(env.id));
     this.inbox.set(env.senderDeviceId, next);
     void next.then(() => this.inbox.get(env.senderDeviceId) === next && this.inbox.delete(env.senderDeviceId));
   }
@@ -602,14 +630,14 @@ export class ConnectClient extends Emitter<Events> {
       };
       // Saved before it is confirmed: the server's copy is deleted on confirmation.
       for (let tries = 1; !(await this.emitAsync('content', received)); tries++) {
-        // Storage trouble (a full or closed database): not confirmed, so it is delivered again on the next connection.
+        // Storage trouble (a full or closed database): not confirmed, so it is delivered again a few seconds later.
         if (tries === 3) return;
         await new Promise((r) => setTimeout(r, 500 * tries));
       }
     } catch (e) {
       // Undecryptable envelopes are still acknowledged, otherwise they would be redelivered forever.
-      void this.heal(env.senderUserId, env.senderDeviceId);
-      this.emit('decryptError', { fromUserId: env.senderUserId, fromDeviceId: env.senderDeviceId, error: (e as Error).message });
+      void this.heal(env);
+      this.emit('decryptError', { fromUserId: env.senderUserId, fromDeviceId: env.senderDeviceId, error: (e as Error).message, messageId: env.messageId, priority: env.priority });
     }
     await this.markHandled(env.id);
     await this.kv.del(kept);
@@ -629,14 +657,27 @@ export class ConnectClient extends Emitter<Events> {
   }
 
   /** A device's messages no longer decrypt: start a fresh session with it, which it adopts with our next message. */
-  private async heal(userId: string, deviceId: string) {
-    if (Date.now() - (this.healedAt.get(deviceId) ?? 0) < 10 * 60_000) return;
-    this.healedAt.set(deviceId, Date.now());
+  private async heal(env: IncomingEnvelope) {
+    const { senderUserId: userId, senderDeviceId: deviceId } = env;
+    // Several failures in a row wait for the one repair that is under way.
+    const recent = this.healing.get(deviceId);
+    const fresh = !recent || Date.now() - recent.at > 60_000;
+    const repair = fresh
+      ? this.fetchKeys(`/keys/${userId}?deviceIds=${deviceId}`).then(async (list) => {
+          for (const b of list) await this.signal.processBundle(b);
+        })
+      : recent.done;
+    if (fresh) this.healing.set(deviceId, { at: Date.now(), done: repair });
     try {
-      for (const b of await this.fetchKeys(`/keys/${userId}?deviceIds=${deviceId}`)) await this.signal.processBundle(b);
+      await repair;
     } catch {
-      /* tried again on the next failure */
+      if (this.healing.get(deviceId)?.done === repair) this.healing.delete(deviceId); // tried again on the next failure
+      return;
     }
+    // The other device keeps using the broken session until it hears from us in the new one. The same note asks for the
+    // message again. For silent traffic only the first failure does this, so two devices can never answer each other for ever.
+    if (!fresh && env.priority === 'silent') return;
+    await this.send(userId, { t: 'unschedule', id: uuid(), target: uuid(), sentAt: this.now(), resend: env.messageId }, 'silent');
   }
 
   /** Tells our own other devices (and the server, which clears their notifications) that these were read here. */
@@ -650,7 +691,7 @@ export class ConnectClient extends Emitter<Events> {
   async send(toUserId: string, content: Content, opts: SendOptions | 'normal' | 'emergency' | 'silent' = {}) {
     const o: SendOptions = typeof opts === 'string' ? { priority: opts } : opts;
     const item: OutboxItem = {
-      messageId: content.id,
+      messageId: o.messageId ?? content.id,
       toUserId,
       content,
       priority: o.priority ?? notifyPriority(content),
@@ -667,7 +708,7 @@ export class ConnectClient extends Emitter<Events> {
   /** Queues content for every member of a group (each device gets its own Signal ciphertext). */
   async sendToGroup(groupId: string, content: Content, opts: SendOptions = {}) {
     const item: OutboxItem = {
-      messageId: content.id,
+      messageId: opts.messageId ?? content.id,
       toUserId: groupId,
       groupId,
       content,

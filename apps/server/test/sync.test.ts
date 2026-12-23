@@ -184,6 +184,47 @@ describe('phone and laptop stay in step', () => {
     }
   });
 
+  it('notices a dead connection by itself, without the app being touched', async () => {
+    const net = await freezable(srv.url);
+    const alice = await signIn(srv);
+    const laptop = await signIn({ ...srv, url: net.url });
+    try {
+      await Promise.all([online(alice.client), online(laptop.client)]);
+      net.freeze();
+      const missed = text(alice.client, laptop.result.user.id, 'are you there');
+      const t0 = Date.now();
+      await alice.client.send(laptop.result.user.id, missed);
+      await waitFor(() => laptop.inbox.find((x) => x.messageId === missed.id), 40_000);
+      expect(Date.now() - t0).toBeLessThan(18_000);
+    } finally {
+      alice.client.disconnect();
+      laptop.client.disconnect();
+      net.close();
+    }
+  });
+
+  it('repairs a broken encryption session on both sides, so the messages after it arrive', async () => {
+    const [phone, bob] = [await signIn(srv), await signIn(srv)];
+    const laptop = await signIn(srv, phone.email, 'Laptop');
+    await Promise.all([phone, bob, laptop].map((x) => online(x.client)));
+    const to = bob.result.user.id;
+    await phone.client.send(to, text(phone.client, to, 'one'));
+    await waitFor(() => laptop.inbox.some((m) => (m.content as { body?: string }).body === 'one'));
+    // The laptop loses its session with the phone.
+    await laptop.client.signal.forget({ userId: phone.result.user.id, deviceId: phone.result.deviceId });
+    const errors: string[] = [];
+    laptop.client.on('decryptError', (e) => errors.push(e.error));
+    const lost = text(phone.client, to, 'lost');
+    await phone.client.send(to, lost);
+    await waitFor(() => errors.length > 0);
+    // The phone is asked for the message that could not be read.
+    await waitFor(() => phone.inbox.some((m) => (m.content as { resend?: string }).resend === lost.id));
+    await phone.client.send(to, text(phone.client, to, 'after'));
+    await waitFor(() => laptop.inbox.some((m) => (m.content as { body?: string }).body === 'after'));
+    expect(errors).toHaveLength(1);
+    for (const x of [phone, bob, laptop]) x.client.disconnect();
+  });
+
   it('hands over a backlog larger than one batch completely and once', async () => {
     const alice = await signIn(srv);
     const bob = await signIn(srv);

@@ -79,11 +79,12 @@ export class PushService {
    * Wakes the given devices. Every subscribed device gets the push, even when the user is
    * connected elsewhere (a laptop being open must not silence the phone); the app's service
    * worker hides it while CONNECT is on screen. The payload says only "new message"
-   * (or "emergency"): never the sender or content. Every message gets its own push (so its own sound);
+   * (or "emergency", or "call", which always rings): never the sender or content. Every message gets its own push;
+   * the device decides which ones make a sound (one per 5 minutes, see alerts.ts in the web app).
    * a flood guard caps it at 40 a minute per device. The message's random id goes along so that the
    * notification can be cleared when that message is read (see `clear`).
    */
-  async wake(deviceIds: string[], emergency = false, type?: 'test', messageId?: string) {
+  async wake(deviceIds: string[], emergency = false, type?: 'test' | 'call', messageId?: string) {
     if (!this.sender || !deviceIds.length) return;
     try {
       const { rows } = await this.db.query<PushSubscriptionRow & { device_id: string; user_id: string }>(

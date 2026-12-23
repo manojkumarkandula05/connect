@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
+import { maySound, sound } from './lib/alerts';
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -85,8 +86,7 @@ self.addEventListener('push', (e) => {
         await self.registration.showNotification('CONNECT', { body: 'Notifications are working ✓', tag: 'connect-test', icon: '/pwa-192x192.png', badge: '/pwa-64x64.png' });
         return;
       }
-      // Count what arrived since the notification was last cleared, and alert (sound + vibration) for every one:
-      // renotify makes the phone ring again even though the notification replaces the previous one.
+      // Counts what arrived since the notification was last cleared. The first of a run rings, the rest update it silently.
       const tag = type === 'emergency' ? 'connect-sos' : 'connect';
       // The app may still be running in the background and announce the message itself (with the sender's
       // name and its own sound). Give it a moment, and don't ring twice for the same message.
@@ -102,11 +102,9 @@ self.addEventListener('push', (e) => {
       const all = [...new Set([...(previous?.ids ?? []), ...(id ? [id] : [])])];
       const count = Math.max(all.length, id ? 0 : (previous?.count ?? 0) + 1);
       await self.registration.showNotification(type === 'emergency' ? 'Emergency message' : 'CONNECT', {
-        body: type === 'emergency' ? 'Someone sent you an SOS. Open CONNECT.' : count > 1 ? `You have ${count} new messages.` : 'You have a new message.',
+        body: type === 'emergency' ? 'Someone sent you an SOS. Open CONNECT.' : type === 'call' ? 'Someone is calling you.' : count > 1 ? `You have ${count} new messages.` : 'You have a new message.',
         tag,
-        renotify: true,
-        silent: false,
-        vibrate: type === 'emergency' ? [400, 150, 400, 150, 400] : [180, 90, 180],
+        ...sound(await maySound(type === 'emergency' || type === 'call'), type !== 'message'),
         data: { count, ids: all },
         timestamp: Date.now(),
         icon: '/pwa-192x192.png',

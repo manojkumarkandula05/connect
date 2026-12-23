@@ -244,6 +244,8 @@ export const SOCKET_EVENTS = {
   activity: 'activity',
   /** "I have read these": clears their notifications on the user's other devices (sent both ways). */
   seen: 'message:seen',
+  /** "Anything still waiting for me?" Asked every few seconds: finds a dead connection and anything lost on the way. */
+  pull: 'envelope:pull',
 } as const;
 
 export const SeenSchema = z.object({ messageIds: z.array(z.string().uuid()).min(1).max(500) });

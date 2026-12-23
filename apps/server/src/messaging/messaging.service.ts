@@ -146,7 +146,7 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
     for (const row of inserted) if (!row.held) this.bus.toDevice(row.recipient_device_id, SOCKET_EVENTS.envelope, toIncoming(row));
     // Short-lived traffic other than calls (ttl) is not worth waking a device for; calls are.
     const wake = inserted.filter((r) => !r.held && r.sender_user_id !== required.get(r.recipient_device_id)).map((r) => r.recipient_device_id);
-    if (msg.priority !== 'silent') void this.push.wake(wake, msg.priority === 'emergency', undefined, msg.messageId);
+    if (msg.priority !== 'silent') void this.push.wake(wake, msg.priority === 'emergency', msg.ttlSec ? 'call' : undefined, msg.messageId);
     return { ok: true, serverTimestamp: now.getTime() };
   }
 
@@ -176,12 +176,13 @@ export class MessagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Queued envelopes for a device, emergency traffic first. Scheduled ones are held back until due. */
-  async pending(deviceId: string, limit = 500): Promise<IncomingEnvelope[]> {
+  async pending(deviceId: string, limit = 500, olderThanSec = 0): Promise<IncomingEnvelope[]> {
     const { rows } = await this.db.query<EnvelopeRow>(
       `SELECT id, message_id, sender_user_id, sender_device_id, type, body, priority, created_at FROM envelopes
         WHERE recipient_device_id = $1 AND expires_at > now() AND (deliver_at IS NULL OR deliver_at <= now())
+          AND ($3::int = 0 OR created_at < now() - make_interval(secs => $3::int))
         ORDER BY (priority = 'emergency') DESC, created_at ASC LIMIT $2`,
-      [deviceId, limit],
+      [deviceId, limit, olderThanSec],
     );
     return rows.map(toIncoming);
   }

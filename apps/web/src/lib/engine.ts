@@ -6,6 +6,7 @@ import type { Attachment, AuthResult, Platform, Content, EmailCodePurpose, Group
 import { handleCallSignal } from './calls';
 import { prepareFile, type PreparedFile } from './media';
 import { checkDb, db, idbKV, wipeLocalData, type Conversation, type LocalMessage, type MessageStatus } from './idb';
+import { maySound, sound } from './alerts';
 import { applySharedLock, getLock, sharedLock } from './applock';
 
 const API_BASE = import.meta.env.VITE_API_URL || window.location.origin;
@@ -537,7 +538,7 @@ async function onContent(rc: ReceivedContent) {
       if (m.attachment && !m.viewOnce && shouldAutoDownload(m.attachment)) void actions.download(m.id);
       if (!rc.fromMe) {
         if (visible) void announceRead(rc.peerUserId, [m]);
-        else if (document.visibilityState === 'visible' && (c.t === 'sos' || !get().conversations.find((x) => x.peer === rc.peerUserId)?.muted)) playTone();
+        else if (document.visibilityState === 'visible' && (c.t === 'sos' || !get().conversations.find((x) => x.peer === rc.peerUserId)?.muted)) void maySound(c.t === 'sos').then((loud) => loud && playTone());
         showNotification(rc.peerUserId, m);
       }
       return;
@@ -583,6 +584,7 @@ async function onContent(rc: ReceivedContent) {
       return;
     }
     case 'unschedule': {
+      if (c.resend) return void sendAgain(c.resend, rc.fromUserId).catch(() => undefined);
       if (rc.fromUserId !== me) return;
       const target = await getMessage(c.target);
       if (target) await removeMessage(target);
@@ -657,15 +659,13 @@ function showNotification(peer: string, m: LocalMessage) {
   const opts = {
     body,
     tag: m.kind === 'sos' ? 'connect-sos' : 'connect',
-    renotify: true,
-    silent: false,
-    vibrate: m.kind === 'sos' ? [400, 150, 400, 150, 400] : [180, 90, 180],
     icon: '/pwa-192x192.png',
     badge: '/pwa-64x64.png',
     data: { peer, page: true, at: Date.now(), ids: [m.id] },
   } as NotificationOptions & { data: { ids: string[] } };
   // Android and installed apps only allow notifications through the service worker.
   void (async () => {
+    Object.assign(opts, sound(await maySound(m.kind === 'sos'), m.kind === 'sos'));
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
     if (reg) {
       // Keeps the ids of the messages the replaced notification stood for: it goes away once all of them are read.
@@ -745,7 +745,7 @@ async function markChatRead(peer: string) {
   const conv = get().conversations.find((c) => c.peer === peer);
   if (conv?.unread) await upsertConversation(peer, { unread: 0 });
   if (unread.length) await announceRead(peer, unread);
-  else if (conv?.unread) void syncToOwnDevices({ read: { with: peer, upTo: Date.now() } });
+  else if (conv?.unread) void syncToOwnDevices({ read: { with: peer, upTo: client.now() } });
 }
 
 /** Another of our devices read messages: the same ones become read here, and their notifications go. */
@@ -771,6 +771,19 @@ function contentOf(m: LocalMessage): Content | null {
   if (m.kind === 'contact' && m.contact) return { t: 'contact', ...base, contact: m.contact };
   if (m.kind === 'attachment' && m.attachment) return { t: 'attachment', ...base, attachment: m.attachment, ...(m.body ? { caption: m.body } : {}), ...flags, ...(m.viewOnce ? { viewOnce: true } : {}) };
   return null;
+}
+
+const sentAgain = new Set<string>();
+/** Someone in the chat (or one of our own devices) could not decrypt a message we sent: it goes out once more. */
+async function sendAgain(id: string, askedBy: string) {
+  const m = await getMessage(id);
+  const content = m && m.fromMe && !m.deleted && !m.scheduledFor && client.now() - m.sentAt < 7 * 86_400_000 ? contentOf(m) : null;
+  if (!content || sentAgain.has(`${id}:${askedBy}`)) return;
+  const conv = get().conversations.find((c) => c.peer === m!.peer);
+  if (askedBy !== get().me?.id && askedBy !== m!.peer && !conv?.members?.some((x) => x.userId === askedBy)) return;
+  sentAgain.add(`${id}:${askedBy}`);
+  // Under a new delivery id, as the server passes each id on only once. Devices that have the message ignore it.
+  await sendTo(m!.peer, content, { priority: 'silent', messageId: client.newId() });
 }
 
 /** Messages shown as "sending" that are no longer in the outbox would wait for ever: send recent ones, and offer a retry on older ones. */
@@ -830,7 +843,7 @@ client.on('outbox', async (item) => {
 });
 let lastStamp = 0;
 /** The time now, but never the same twice: messages sent together (several photos, a forward) keep their order. */
-const stamp = () => (lastStamp = Math.max(Date.now(), lastStamp + 1));
+const stamp = () => (lastStamp = Math.max(client.now(), lastStamp + 1));
 
 const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 client.on('typing', (t) => {
@@ -887,7 +900,13 @@ client.on('decryptError', () => {
   historyAskedAt = Date.now();
   void syncToOwnDevices({ historyRequest: true });
 });
-client.on('decryptError', () => notify('A message could not be decrypted. Ask the sender to resend it.', 'error'));
+// Its sender is asked to send it again automatically; only if that does not work does the person need to know.
+client.on('decryptError', ({ messageId, priority }) => {
+  if (priority === 'silent') return;
+  setTimeout(async () => {
+    if (get().signedIn && !(await getMessage(messageId))) notify('A message could not be decrypted. Ask the sender to resend it.', 'error');
+  }, 30_000);
+});
 client.on('signedOut', ({ reason }) => {
   stopWatching();
   void wipeLocalData();
